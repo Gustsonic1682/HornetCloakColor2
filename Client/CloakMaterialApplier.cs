@@ -70,6 +70,8 @@ namespace HornetCloakColor.Client
             AppliedByRenderer.Remove(renderer.GetInstanceID());
         }
 
+        private static readonly List<MeshRenderer> SubtreeInvalidateScratch = new();
+
         /// <summary>
         /// Clears memoized apply state for every <see cref="MeshRenderer"/> under <paramref name="root"/>
         /// so the next apply pass rebinds shaders/masks after tk2d rebuilds hierarchy or materials.
@@ -77,8 +79,11 @@ namespace HornetCloakColor.Client
         public static void InvalidateSubtree(Transform? root)
         {
             if (root == null) return;
-            foreach (var mr in root.GetComponentsInChildren<MeshRenderer>(true))
+            SubtreeInvalidateScratch.Clear();
+            root.GetComponentsInChildren(true, SubtreeInvalidateScratch);
+            for (var i = 0; i < SubtreeInvalidateScratch.Count; i++)
             {
+                var mr = SubtreeInvalidateScratch[i];
                 if (mr != null)
                     InvalidateRenderer(mr);
             }

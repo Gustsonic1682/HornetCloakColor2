@@ -100,17 +100,19 @@ namespace HornetCloakColor.Client
             if (_visibilityHookDepth > 0)
                 return;
 
+            // Fast-reject unrelated scene objects (particles, UI, pooled FX) without component queries.
+            var recolor = CloakRecolor.TryFindEnclosing(__instance.transform);
+            if (recolor == null)
+                return;
+
             _visibilityHookDepth++;
             try
             {
-                var recolor = __instance.GetComponentInParent<CloakRecolor>();
-                if (recolor == null)
-                    return;
-
                 SetActiveMeshScratch.Clear();
                 __instance.GetComponentsInChildren(true, SetActiveMeshScratch);
-                foreach (var mr in SetActiveMeshScratch)
+                for (var i = 0; i < SetActiveMeshScratch.Count; i++)
                 {
+                    var mr = SetActiveMeshScratch[i];
                     if (mr != null)
                         recolor.RefreshMeshRendererNow(mr);
                 }
@@ -129,7 +131,7 @@ namespace HornetCloakColor.Client
         {
             try
             {
-                var recolor = meshRenderer.GetComponentInParent<CloakRecolor>();
+                var recolor = CloakRecolor.TryFindEnclosing(meshRenderer.transform);
                 if (recolor == null)
                     return;
 

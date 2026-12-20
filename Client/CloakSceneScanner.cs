@@ -195,23 +195,24 @@ namespace HornetCloakColor.Client
             if (Instance == null || sprite == null)
                 return;
 
-            // Hero hierarchy uses <see cref="CloakRecolor"/> exclusively (handled first in Harmony postfix).
-            if (sprite.GetComponentInParent<CloakRecolor>() != null)
+            var tr = sprite.transform;
+
+            // Hero hierarchy uses CloakRecolor exclusively (handled first in Harmony postfix).
+            if (CloakRecolor.TryFindEnclosing(tr) != null || IsUnderLocalHero(tr))
                 return;
 
             // Remote SSMP bodies: Awake runs before CloakRecolor is attached — do not enroll as orphans or we
             // stomp their tint every frame with this scanner's _color (local player's scene tint).
-            if (IsUnderSsmpPlayerContainer(sprite.transform))
+            if (IsUnderSsmpPlayerContainer(tr))
                 return;
 
             var renderer = sprite.GetComponent<MeshRenderer>();
             if (renderer == null)
                 return;
 
-            CloakMaterialApplier.InvalidateRenderer(renderer);
-
             if (Instance._eligibleSet.Contains(renderer))
             {
+                CloakMaterialApplier.InvalidateRenderer(renderer);
                 Instance._eligibleSprite[renderer] = sprite;
                 CloakMaterialApplier.Apply(
                     renderer,
@@ -220,6 +221,19 @@ namespace HornetCloakColor.Client
                     useCloakShader: true,
                     Instance._originalShaderByRenderer);
                 return;
+            }
+
+            // Fast-path skip for sprites whose atlas binding is already proven to have no mask on disk.
+            var shared = renderer.sharedMaterial;
+            if (shared != null && shared.HasProperty(CloakShaderManager.MainTexId))
+            {
+                var tex = shared.mainTexture;
+                if (tex != null)
+                {
+                    var collName = sprite.Collection != null ? sprite.Collection.name : null;
+                    if (CloakMaskManager.IsMaskConfirmedAbsentForBinding(tex, collName, shared.name))
+                        return;
+                }
             }
 
             Instance.TryEnrollEligible(sprite, source: "Tk2dPipeline");

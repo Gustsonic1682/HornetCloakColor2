@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
 using HornetCloakColor.Shared;
@@ -14,13 +15,18 @@ namespace HornetCloakColor.Client
         private static readonly BindingFlags PropFlags =
             BindingFlags.Public | BindingFlags.Instance;
 
+        private static readonly List<Transform> TransformScratch = new();
+
         /// <summary>First component named <c>TextMeshPro</c> on the Username object under <paramref name="root"/>.</summary>
         internal static Component? FindUnderHero(GameObject root)
         {
-            foreach (var tr in root.GetComponentsInChildren<Transform>(true))
+            TransformScratch.Clear();
+            root.GetComponentsInChildren(true, TransformScratch);
+            for (var i = 0; i < TransformScratch.Count; i++)
             {
-                if (tr.name != SsmpSceneNames.UsernameObjectName) continue;
-                return FindOnGameObject(tr.gameObject);
+                var tr = TransformScratch[i];
+                if (tr != null && tr.name == SsmpSceneNames.UsernameObjectName)
+                    return FindOnGameObject(tr.gameObject);
             }
 
             return null;

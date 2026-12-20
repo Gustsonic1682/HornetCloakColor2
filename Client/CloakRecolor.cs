@@ -46,9 +46,31 @@ namespace HornetCloakColor.Client
         private readonly Dictionary<MeshRenderer, Shader> _originalShaderByRenderer = new();
 
         private readonly List<MeshRenderer> _meshCache = new();
+        private readonly List<MeshRenderer> _meshScratch = new();
         private readonly HashSet<MeshRenderer> _meshCacheSet = new();
         private int _meshRescanCountdown;
         private bool _meshCacheInvalid = true;
+
+        /// <summary>
+        /// Fast lookup of the active <see cref="CloakRecolor"/> enclosing <paramref name="t"/>, avoiding
+        /// <c>GetComponentInParent&lt;CloakRecolor&gt;</c> component queries on unrelated scene objects.
+        /// </summary>
+        internal static CloakRecolor? TryFindEnclosing(Transform? t)
+        {
+            if (t == null || ActiveInstances.Count == 0)
+                return null;
+
+            for (var i = ActiveInstances.Count - 1; i >= 0; i--)
+            {
+                var inst = ActiveInstances[i];
+                if (!inst)
+                    continue;
+                if (t.IsChildOf(inst.transform))
+                    return inst;
+            }
+
+            return null;
+        }
 
         /// <summary>
         /// Called from <see cref="CloakTk2dHarmonyPatcher"/> immediately after tk2d finishes updating
@@ -231,12 +253,14 @@ namespace HornetCloakColor.Client
             _meshRescanCountdown = Mathf.Max(1, CloakPaletteConfig.HeroMeshRescanIntervalFrames);
             _meshCache.Clear();
             _meshCacheSet.Clear();
+            _meshScratch.Clear();
 
-            var renderers = GetComponentsInChildren<MeshRenderer>(true);
-            if (renderers == null || renderers.Length == 0) return;
+            GetComponentsInChildren(true, _meshScratch);
+            if (_meshScratch.Count == 0) return;
 
-            foreach (var meshRenderer in renderers)
+            for (var i = 0; i < _meshScratch.Count; i++)
             {
+                var meshRenderer = _meshScratch[i];
                 if (meshRenderer == null) continue;
 
                 if (IsUnderSsmpUsernameObject(meshRenderer.transform))

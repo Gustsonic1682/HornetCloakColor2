@@ -64,7 +64,7 @@ namespace HornetCloakColor.Client
             HarmonySafe.Run(
                 () =>
                 {
-                    var recolor = __instance.GetComponentInParent<CloakRecolor>();
+                    var recolor = CloakRecolor.TryFindEnclosing(__instance.transform);
                     if (recolor != null)
                     {
                         var mr = __instance.GetComponent<MeshRenderer>();

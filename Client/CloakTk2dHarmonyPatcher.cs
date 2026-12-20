@@ -248,7 +248,7 @@ namespace HornetCloakColor.Client
 
         private static void PostTk2dBaseSprite(tk2dBaseSprite sprite)
         {
-            var recolor = sprite.GetComponentInParent<CloakRecolor>();
+            var recolor = CloakRecolor.TryFindEnclosing(sprite.transform);
             if (recolor != null)
             {
                 recolor.ApplyFromTk2dPipeline(sprite);

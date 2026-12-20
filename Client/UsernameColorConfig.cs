@@ -64,51 +64,19 @@ namespace HornetCloakColor.Client
         internal bool IsDisabled => PresetChoice.Value == UsernameColorPreset.Disabled;
 
         internal CloakColor ResolveRgb(CloakColorConfig cloakConfig) =>
-            PresetChoice.Value switch
+            ResolveRgb(PresetChoice.Value, CustomHex.Value, cloakConfig.EffectiveColor);
+
+        internal static CloakColor ResolveRgb(
+            UsernameColorPreset preset,
+            string customHex,
+            CloakColor effectiveCloakColor) =>
+            preset switch
             {
                 UsernameColorPreset.Disabled => CloakColor.Default,
-                UsernameColorPreset.MatchCloak => cloakConfig.EffectiveColor,
-                UsernameColorPreset.Custom => CloakColor.TryParse(CustomHex.Value, out var c) ? c : CloakColor.Default,
-                UsernameColorPreset.Default => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Default,
-                    CustomHex.Value),
-                UsernameColorPreset.Crimson => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Crimson,
-                    CustomHex.Value),
-                UsernameColorPreset.Scarlet => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Scarlet,
-                    CustomHex.Value),
-                UsernameColorPreset.Amber => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Amber,
-                    CustomHex.Value),
-                UsernameColorPreset.Gold => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Gold,
-                    CustomHex.Value),
-                UsernameColorPreset.Emerald => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Emerald,
-                    CustomHex.Value),
-                UsernameColorPreset.Teal => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Teal,
-                    CustomHex.Value),
-                UsernameColorPreset.Azure => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Azure,
-                    CustomHex.Value),
-                UsernameColorPreset.Royal => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Royal,
-                    CustomHex.Value),
-                UsernameColorPreset.Violet => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Violet,
-                    CustomHex.Value),
-                UsernameColorPreset.Magenta => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Magenta,
-                    CustomHex.Value),
-                UsernameColorPreset.Obsidian => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Obsidian,
-                    CustomHex.Value),
-                UsernameColorPreset.Ivory => CloakColorConfig.ResolvePresetColor(
-                    CloakColorConfig.Preset.Ivory,
-                    CustomHex.Value),
-                _ => CloakColor.Default,
+                UsernameColorPreset.MatchCloak => effectiveCloakColor,
+                _ => CloakColorConfig.ResolvePresetColor(
+                    (CloakColorConfig.Preset)((int)preset - (int)UsernameColorPreset.Custom),
+                    customHex),
             };
     }
 }
