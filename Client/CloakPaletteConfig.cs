@@ -116,7 +116,7 @@ namespace HornetCloakColor.Client
             LogMissingMaskDumpConfigSummary();
         }
 
-        private static void ApplyDefaults()
+        internal static void ApplyDefaults()
         {
             DebugLogging = false;
             MaskResolutionDebugLogging = false;
@@ -187,7 +187,7 @@ namespace HornetCloakColor.Client
         /// <summary>
         /// Minimal JSON extraction for our fixed schema — no external JSON library.
         /// </summary>
-        private static bool TryApplyPaletteJson(string json)
+        internal static bool TryApplyPaletteJson(string json)
         {
             if (string.IsNullOrWhiteSpace(json)) return false;
             var trimmed = json.TrimStart();

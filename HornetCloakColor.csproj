@@ -35,9 +35,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Remove="HornetCloakColor.SSMP/**" />
-    <None Remove="HornetCloakColor.SSMP/**" />
-    <EmbeddedResource Remove="HornetCloakColor.SSMP/**" />
+    <Compile Remove="HornetCloakColor.SSMP/**;HornetCloakColor.Tests/**" />
+    <None Remove="HornetCloakColor.SSMP/**;HornetCloakColor.Tests/**" />
+    <EmbeddedResource Remove="HornetCloakColor.SSMP/**;HornetCloakColor.Tests/**" />
   </ItemGroup>
 
   <ItemGroup>
@@ -54,6 +54,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="HornetCloakColor.SSMP" />
+    <InternalsVisibleTo Include="HornetCloakColor.Tests" />
   </ItemGroup>
 
   <ItemGroup>

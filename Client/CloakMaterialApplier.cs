@@ -293,8 +293,8 @@ namespace HornetCloakColor.Client
             if (colorSat <= 0.001f || satBoost <= 0f)
                 return 0f;
 
-            var normalizedSat = Mathf.Clamp01(colorSat / ReferenceCloakSaturation);
-            return Mathf.Clamp(normalizedSat * satBoost, 0f, 2f);
+            var normalizedSat = Math.Clamp(colorSat / ReferenceCloakSaturation, 0f, 1f);
+            return Math.Clamp(normalizedSat * satBoost, 0f, 2f);
         }
 
         /// <summary>Clamped <see cref="CloakColorConfig.TextureSaturationBoost"/>; 1 when plugin/config is unavailable.</summary>

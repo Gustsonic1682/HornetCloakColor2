@@ -23,8 +23,11 @@ namespace HornetCloakColor.Shared
 
         public float TextureSaturationMultiplier => TextureSaturationCenti / 100f;
 
-        public static byte CentiFromMultiplier(float multiplier) =>
-            (byte)Mathf.Clamp(Mathf.RoundToInt(multiplier * 100f), 0, 200);
+        public static byte CentiFromMultiplier(float multiplier)
+        {
+            var rounded = (int)Math.Round(multiplier * 100f, MidpointRounding.ToEven);
+            return (byte)Math.Clamp(rounded, 0, 200);
+        }
 
         public bool Equals(CloakNetAppearance other) =>
             Color.Equals(other.Color) && TextureSaturationCenti == other.TextureSaturationCenti;

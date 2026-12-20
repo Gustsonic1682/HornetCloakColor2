@@ -29,12 +29,39 @@ namespace HornetCloakColor.Shared
 
         /// <summary>
         /// Convert this RGB color to (hue, saturation, value), each in 0-1.
-        /// Matches Unity's <c>Color.RGBToHSV</c> output but works without a Unity dependency
-        /// in pure logic paths (and is identical here for shader uploads).
+        /// Matches Unity's <c>Color.RGBToHSV</c> output without calling into UnityEngine,
+        /// so pure logic and headless tests work without the Unity runtime.
         /// </summary>
         public void ToHSV(out float h, out float s, out float v)
         {
-            Color.RGBToHSV(ToUnityColor(), out h, out s, out v);
+            var r = R / 255f;
+            var g = G / 255f;
+            var b = B / 255f;
+
+            var max = Math.Max(r, Math.Max(g, b));
+            var min = Math.Min(r, Math.Min(g, b));
+            var delta = max - min;
+
+            v = max;
+            if (max <= 0f || delta <= 0f)
+            {
+                h = 0f;
+                s = 0f;
+                return;
+            }
+
+            s = delta / max;
+
+            if (r >= max)
+                h = (g - b) / delta;
+            else if (g >= max)
+                h = 2f + (b - r) / delta;
+            else
+                h = 4f + (r - g) / delta;
+
+            h /= 6f;
+            if (h < 0f)
+                h += 1f;
         }
 
         public static CloakColor FromUnityColor(Color color)

@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Condition="Exists('..\SilksongPath.props')" Project="..\SilksongPath.props" />
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <NoWarn>$(NoWarn);MSB3270</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="UnityEngine.Modules" Version="6000.0.50" />
+    <PackageReference Include="Silksong.GameLibs" Version="*-*" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HornetCloakColor.csproj" />
+    <Reference Include="HornetCloakColor.SSMP">
+      <HintPath>$(MSBuildThisFileDirectory)..\bin\$(Configuration)\netstandard2.1\HornetCloakColor.SSMP.dll</HintPath>
+    </Reference>
+    <Reference Include="SSMP" Condition="'$(SSMPDll)' != '' And Exists('$(SSMPDll)')">
+      <HintPath>$(SSMPDll)</HintPath>
+    </Reference>
+    <Reference Include="SSMP" Condition="'$(SSMPDll)' == '' And Exists('$(SilksongFolder)/BepInEx/plugins/SSMP/SSMP.dll')">
+      <HintPath>$(SilksongFolder)/BepInEx/plugins/SSMP/SSMP.dll</HintPath>
+    </Reference>
+    <Reference Include="SSMP" Condition="'$(SSMPDll)' == '' And !Exists('$(SilksongFolder)/BepInEx/plugins/SSMP/SSMP.dll') And Exists('..\..\SSMP\bin\Release\netstandard2.1\SSMP.dll')">
+      <HintPath>..\..\SSMP\bin\Release\netstandard2.1\SSMP.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>
