@@ -20,14 +20,56 @@ namespace HornetCloakColor.Client
         private static readonly Dictionary<string, Texture2D> ByMaskFilePath = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
-        /// Hot-path cache keyed by <c>(texture instance id, collection folder stem)</c>.
+        /// Value-type cache key avoiding per-lookup string allocations. Includes optional
+        /// <see cref="MaterialStem"/> so Patchwork nameless RenderTextures do not share negative-cache
+        /// entries across differing material stems.
+        /// </summary>
+        internal readonly struct MaskCacheKey : IEquatable<MaskCacheKey>
+        {
+            public readonly int TextureInstanceId;
+            public readonly string CollectionStem;
+            public readonly string? MaterialStem;
+
+            public MaskCacheKey(int textureInstanceId, string collectionStem, string? materialStem)
+            {
+                TextureInstanceId = textureInstanceId;
+                CollectionStem = collectionStem;
+                MaterialStem = materialStem;
+            }
+
+            public bool Equals(MaskCacheKey other) =>
+                TextureInstanceId == other.TextureInstanceId
+                && string.Equals(CollectionStem, other.CollectionStem, StringComparison.Ordinal)
+                && string.Equals(MaterialStem, other.MaterialStem, StringComparison.OrdinalIgnoreCase);
+
+            public override bool Equals(object? obj) => obj is MaskCacheKey other && Equals(other);
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    var h = TextureInstanceId;
+                    h = (h * 397) ^ StringComparer.Ordinal.GetHashCode(CollectionStem);
+                    h = (h * 397) ^ (MaterialStem != null ? StringComparer.OrdinalIgnoreCase.GetHashCode(MaterialStem) : 0);
+                    return h;
+                }
+            }
+
+            public override string ToString() =>
+                MaterialStem != null
+                    ? $"{TextureInstanceId}:{CollectionStem}:{MaterialStem}"
+                    : $"{TextureInstanceId}:{CollectionStem}";
+        }
+
+        /// <summary>
+        /// Hot-path cache keyed by <see cref="MaskCacheKey"/>.
         /// Mask files live under a collection-specific folder; caching only by texture id caused
         /// the first frames to resolve <see cref="CloakDiskNames.NoCollectionFolder"/> before
         /// <c>tk2dSprite.Collection</c> was bound, poisoning lookups when the real folder later
         /// contained the PNG.
         /// <para><c>null</c> means we resolved that there is no mask for that path.</para>
         /// </summary>
-        private static readonly Dictionary<string, Texture2D?> ByTextureCollectionKey = new(StringComparer.Ordinal);
+        private static readonly Dictionary<MaskCacheKey, Texture2D?> ByTextureCollectionKey = new();
         private static readonly Dictionary<string, Texture2D?> ByTexture2DMaskName = new(StringComparer.OrdinalIgnoreCase);
 
         private static string? _pluginDir;
@@ -35,21 +77,22 @@ namespace HornetCloakColor.Client
         private static readonly HashSet<string> DumpedOriginalPaths = new(StringComparer.OrdinalIgnoreCase);
         private static readonly HashSet<string> DumpedTemplatePaths = new(StringComparer.OrdinalIgnoreCase);
 
-        private static string TextureCollectionCacheKey(int textureInstanceId, string collectionStem) =>
-            string.Concat(textureInstanceId.ToString(), "\x1f", collectionStem);
-
         /// <summary>
         /// True when we have cached a definitive "no mask file" result for this atlas binding.
         /// Used to avoid re-running full <see cref="CloakMaterialApplier.Apply"/> every frame on
         /// unrelated tk2d meshes while still retrying when the cache was never populated.
         /// </summary>
-        internal static bool IsMaskConfirmedAbsentForBinding(Texture mainTex, string? tk2dCollectionName)
+        internal static bool IsMaskConfirmedAbsentForBinding(
+            Texture mainTex,
+            string? tk2dCollectionName,
+            string? materialName = null)
         {
             if (mainTex == null || mainTex.width <= 0)
                 return false;
 
             var collectionStem = CloakDiskNames.CollectionFolder(tk2dCollectionName);
-            var key = TextureCollectionCacheKey(mainTex.GetInstanceID(), collectionStem);
+            var materialStem = CloakDiskNames.MaterialSpritesheetStem(materialName);
+            var key = new MaskCacheKey(mainTex.GetInstanceID(), collectionStem, materialStem);
             return ByTextureCollectionKey.TryGetValue(key, out var v) && v == null;
         }
 
@@ -70,9 +113,16 @@ namespace HornetCloakColor.Client
         /// <summary>Drop cached <see cref="Texture2D"/> masks after <see cref="CloakPaletteConfig.Load"/>.</summary>
         public static void OnPaletteReloaded()
         {
+            var destroyed = new HashSet<Texture2D>();
             foreach (var tex in ByMaskFilePath.Values)
             {
-                if (tex != null && tex != _blackWeight1x1)
+                if (tex != null && tex != _blackWeight1x1 && destroyed.Add(tex))
+                    UnityEngine.Object.Destroy(tex);
+            }
+
+            foreach (var tex in ByTexture2DMaskName.Values)
+            {
+                if (tex != null && tex != _blackWeight1x1 && destroyed.Add(tex))
                     UnityEngine.Object.Destroy(tex);
             }
 
@@ -277,7 +327,7 @@ namespace HornetCloakColor.Client
             Log.Info(msg);
         }
 
-        private static readonly HashSet<string> MaskDiagLoggedCompositeKeys = new(StringComparer.Ordinal);
+        private static readonly HashSet<MaskCacheKey> MaskDiagLoggedCompositeKeys = new();
 
         private static string PluginDir
         {
@@ -314,7 +364,8 @@ namespace HornetCloakColor.Client
             var stemPrimary = CloakDiskNames.CollectionFolder(collectionRaw);
             var stemAlias = CloakDiskNames.CollectionFolder(CloakDiskNames.MaskCollectionNameForLookup(collectionRaw));
             var texId = mainTex.GetInstanceID();
-            var compositeKey = TextureCollectionCacheKey(texId, stemPrimary);
+            var materialStemRaw = CloakDiskNames.MaterialSpritesheetStem(materialName);
+            var compositeKey = new MaskCacheKey(texId, stemPrimary, materialStemRaw);
 
             var logDetail = CloakPaletteConfig.LogMaskResolutionDiagnostics
                             && !MaskDiagLoggedCompositeKeys.Contains(compositeKey);
@@ -325,7 +376,7 @@ namespace HornetCloakColor.Client
                     MaskDiagLoggedCompositeKeys.Add(compositeKey);
             }
 
-            // Hot-path: resolved mask or proven absence for this texture + raw collection stem.
+            // Hot-path: resolved mask or proven absence for this texture + raw collection stem + material stem.
             if (ByTextureCollectionKey.TryGetValue(compositeKey, out var cachedById))
             {
                 if (cachedById == null)
@@ -345,7 +396,7 @@ namespace HornetCloakColor.Client
 
             var texStem = CloakDiskNames.SanitizeFileStem(
                 string.IsNullOrEmpty(mainTex.name) ? $"tex_{mainTex.GetInstanceID()}" : mainTex.name);
-            var materialStem = CloakDiskNames.MaterialSpritesheetStem(materialName);
+            var materialStem = materialStemRaw;
             if (materialStem != null && string.Equals(materialStem, texStem, StringComparison.OrdinalIgnoreCase))
                 materialStem = null;
 
@@ -465,13 +516,16 @@ namespace HornetCloakColor.Client
             var loadedStem = Path.GetFileNameWithoutExtension(resolvedPath) ?? texStem;
             maskTex.name = $"CloakMask:{folderStem}/{loadedStem}";
 
-            ByMaskFilePath[primaryPath] = maskTex;
-            if (!string.Equals(primaryPath, resolvedPath, StringComparison.OrdinalIgnoreCase))
-                ByMaskFilePath[resolvedPath!] = maskTex;
+            var resolvedByMaterialStem = resolveBranch != null
+                                         && resolveBranch.StartsWith("materialStem ", StringComparison.Ordinal);
+            if (!resolvedByMaterialStem)
+                ByMaskFilePath[primaryPath] = maskTex;
+            if (resolvedPath != null)
+                ByMaskFilePath[resolvedPath] = maskTex;
 
             ByTextureCollectionKey[compositeKey] = maskTex;
 
-            MaybeDumpDiscoveredTextureFiles(mainTex, primaryPath, createEmptyMask: false);
+            MaybeDumpDiscoveredTextureFiles(mainTex, resolvedByMaterialStem ? resolvedPath! : primaryPath, createEmptyMask: false);
 
             mask = maskTex;
 

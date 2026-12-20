@@ -1,6 +1,7 @@
 using System;
 using BepInEx.Configuration;
 using HornetCloakColor.Shared;
+using Silksong.ModMenu.Plugin;
 
 namespace HornetCloakColor.Client
 {
@@ -41,13 +42,20 @@ namespace HornetCloakColor.Client
                 "Multiplayer Username",
                 "Username Color Preset",
                 UsernameColorPreset.Disabled,
-                "Off / match cloak / same presets as cloak / custom hex.");
+                new ConfigDescription(
+                    "Off / match cloak / same presets as cloak / custom hex.",
+                    null,
+                    new ConfigurationManagerAttributes { Order = 4 }));
 
             CustomHex = config.Bind(
                 "Multiplayer Username",
                 "Custom Username Color",
                 DefaultCustom.ToString(),
-                "Only used when preset is Custom. #RRGGBB, RRGGBB, or r,g,b.");
+                new ConfigDescription(
+                    "Only used when preset is Custom. #RRGGBB, RRGGBB, or r,g,b.",
+                    null,
+                    new ConfigurationManagerAttributes { Order = 5 },
+                    (ConfigEntryFactory.MenuElementGenerator)HexColorModMenuElement.TryCreateElement));
 
             PresetChoice.SettingChanged += (_, _) => UsernameTintChanged?.Invoke();
             CustomHex.SettingChanged += (_, _) => UsernameTintChanged?.Invoke();

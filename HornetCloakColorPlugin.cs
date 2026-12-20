@@ -23,8 +23,11 @@ namespace HornetCloakColor
         internal CloakColorConfig ColorConfig { get; private set; } = null!;
         internal UsernameColorConfig UsernameColorConfig { get; private set; } = null!;
 
+        private const string SsmpEssentialsGuid = "io.github.bobbythecatfish.ssmp.essentials";
+
         private bool _ssmpWasAvailable;
         private bool _delegatesWereWired;
+        private bool _loggedSsmpEssentialsNotice;
 
         private void Awake()
         {
@@ -130,6 +133,15 @@ namespace HornetCloakColor
             if (SSMPBridge.TryRegister())
             {
                 Log.Info("SSMP detected — multiplayer cloak + username sync enabled.");
+                if (!_loggedSsmpEssentialsNotice
+                    && !UsernameColorConfig.IsDisabled
+                    && BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(SsmpEssentialsGuid))
+                {
+                    _loggedSsmpEssentialsNotice = true;
+                    Log.Info(
+                        "SSMP.Essentials is also loaded: if both mods have username colors enabled, " +
+                        "set Username Color Preset to Disabled here (or disable ColoredUsernames in SSMP.Essentials) to avoid competing name tints.");
+                }
                 PushLocalCloakColorToNetwork();
                 PushLocalUsernameToNetwork();
             }

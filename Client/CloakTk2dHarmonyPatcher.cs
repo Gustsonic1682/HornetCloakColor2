@@ -230,11 +230,15 @@ namespace HornetCloakColor.Client
             }
         }
 
-        private static void Tk2dSprite_Postfix(MonoBehaviour __instance, MethodBase __originalMethod)
+        private static void Tk2dSprite_Postfix(MonoBehaviour __instance)
         {
-            // Patches are attached to methods declared on tk2dSprite and tk2dBaseSprite; the runtime
-            // instance may be a subtype that does not inherit tk2dSprite (e.g. some clipped/tiled sprites).
-            if (__instance is not tk2dBaseSprite sprite)
+            // Patches are attached to tk2dBaseSprite / tk2dSprite subtypes as well as tk2dSpriteAnimator
+            // lifecycle methods (OnEnable / Start). For animator instances, resolve the sibling sprite.
+            tk2dBaseSprite? sprite = __instance as tk2dBaseSprite;
+            if (sprite == null && __instance is tk2dSpriteAnimator animator)
+                sprite = animator.GetComponent<tk2dBaseSprite>();
+
+            if (sprite == null)
                 return;
 
             HarmonySafe.Run(
