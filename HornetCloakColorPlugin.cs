@@ -95,7 +95,10 @@ namespace HornetCloakColor
             for (var i = 0; i < 180; i++)
             {
                 if (SSMPBridge.IsAvailable)
+                {
+                    MapMaskHarmonyPatcher.Apply();
                     UsernameColorHarmonyPatcher.Apply();
+                }
 
                 if (SSMPBridge.IsAvailable && !SSMPBridge.IsRegistered)
                     TryRegisterSsmpSatelliteAndLog();

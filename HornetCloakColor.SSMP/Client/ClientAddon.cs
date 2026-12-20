@@ -60,6 +60,7 @@ namespace HornetCloakColor.Client
             clientApi.ClientManager.DisconnectEvent += OnDisconnected;
             clientApi.ClientManager.PlayerEnterSceneEvent += OnPlayerEnterScene;
             clientApi.ClientManager.PlayerDisconnectEvent += OnPlayerDisconnect;
+            clientApi.ClientManager.ServerSettings.ChangeEvent += OnServerSettingsChanged;
 
             PushUsernameDelegates();
 
@@ -188,8 +189,15 @@ namespace HornetCloakColor.Client
         private void OnDisconnected()
         {
             UsernameNetworkDelegates.Clear();
+            _playerCloakAppearances.Clear();
             _playerUsernameColors.Clear();
+            PlayerMapMaskTintRegistry.Clear();
             _serverCustomUsernameOverridesTeam = false;
+        }
+
+        private void OnServerSettingsChanged(string _)
+        {
+            RefreshAllUsernameVisuals();
         }
 
         private void OnPlayerEnterScene(IClientPlayer player)
@@ -247,6 +255,19 @@ namespace HornetCloakColor.Client
         private void OnServerUsernameColorRules(ServerUsernameColorRulesPacket data)
         {
             _serverCustomUsernameOverridesTeam = data.CustomUsernameColorsOverrideTeamColors;
+            RefreshAllUsernameVisuals();
+        }
+
+        private void RefreshAllUsernameVisuals()
+        {
+            UsernameTintCoordinator.ForceRefreshLocalHeroUsername();
+
+            if (_api == null) return;
+            foreach (var p in _api.ClientManager.Players)
+            {
+                if (!IsLocalHeroPlayer(p))
+                    RefreshRemoteUsernameVisual(p.Id);
+            }
         }
 
         private void OnUsernameColorUpdate(UsernameColorPacket data)

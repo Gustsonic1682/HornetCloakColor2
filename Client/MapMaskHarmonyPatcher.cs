@@ -21,19 +21,27 @@ namespace HornetCloakColor.Client
     internal static class MapMaskHarmonyPatcher
     {
         private const string HarmonyId = "hornet.cloak.color.mapmask";
-        private static bool _applied;
+        private static Harmony? _harmony;
+        private static bool _vanillaApplied;
+        private static bool _ssmpApplied;
 
         internal static void Apply()
         {
-            if (_applied) return;
-            _applied = true;
+            _harmony ??= new Harmony(HarmonyId);
 
-            var harmony = new Harmony(HarmonyId);
-            ApplyVanillaMapTintPatches(harmony);
+            if (!_vanillaApplied)
+            {
+                _vanillaApplied = true;
+                ApplyVanillaMapTintPatches(_harmony);
+            }
 
             // Mono-player / no SSMP: skip SSMP assembly patches entirely (no wasted reflection).
-            if (SSMPBridge.IsAvailable)
-                ApplySsmpCompanionPatches(harmony);
+            // Retryable if SSMP loads after this plugin (called from SsmpIntegrationRetryRoutine).
+            if (!_ssmpApplied && SSMPBridge.IsAvailable)
+            {
+                _ssmpApplied = true;
+                ApplySsmpCompanionPatches(_harmony);
+            }
         }
 
         /// <summary>Game map + wide inventory map mask tint only — no SSMP types referenced.</summary>

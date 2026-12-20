@@ -33,10 +33,14 @@ namespace HornetCloakColor.Client
             if (entry.Definition.Section != ConfigSection || entry.Definition.Key != ConfigKey) return false;
 
             var model = new LinearFloatSliderModel(0f, 2f, SliderTicks);
+            var slider = new SliderElement<float>(SliderMenuLabel, model);
+
+            // Set initial value AFTER constructing SliderElement: SliderElement's constructor
+            // resets Unity's Slider.value to model.MinimumIndex (0) and only syncs the thumb
+            // inside OnValueChanged. Setting the value beforehand left the thumb stuck at 0,
+            // so any interaction snapped saturation to 0 (gray cloak).
             if (!model.SetValue(Mathf.Clamp(floatEntry.Value, 0f, 2f)))
                 model.SetValue(1f);
-
-            var slider = new SliderElement<float>(SliderMenuLabel, model);
 
             void PushModelToConfig(float _)
             {

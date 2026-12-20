@@ -37,7 +37,9 @@ namespace HornetCloakColor.Shared
     internal class CloakColorPacket : IPacketData
     {
         public bool IsReliable => true;
-        public bool DropReliableDataIfNewerExists => true;
+        // Must be false: the server sends this via SendCollectionData, and SSMP drops an entire lost
+        // collection keyed only by PacketId (not PlayerId) when DropReliableDataIfNewerExists is true.
+        public bool DropReliableDataIfNewerExists => false;
 
         public ushort PlayerId;
         public CloakColor Color;
@@ -76,7 +78,9 @@ namespace HornetCloakColor.Shared
     internal class UsernameColorPacket : IPacketData
     {
         public bool IsReliable => true;
-        public bool DropReliableDataIfNewerExists => true;
+        // Must be false: the server sends this via SendCollectionData, and SSMP drops an entire lost
+        // collection keyed only by PacketId (not PlayerId) when DropReliableDataIfNewerExists is true.
+        public bool DropReliableDataIfNewerExists => false;
 
         public ushort PlayerId;
         public CloakColor Color;

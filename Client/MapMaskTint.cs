@@ -266,6 +266,8 @@ namespace HornetCloakColor.Client
 
         internal static void Unregister(ushort id) => ByPlayer.Remove(id);
 
+        internal static void Clear() => ByPlayer.Clear();
+
         internal static void SetColor(ushort playerId, CloakColor color)
         {
             if (ByPlayer.TryGetValue(playerId, out var tint) && tint != null)
