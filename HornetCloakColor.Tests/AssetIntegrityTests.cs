@@ -80,26 +80,12 @@ namespace HornetCloakColor.Tests
         }
 
         [Fact]
-        public void ShippedPaletteJson_ParsesWithSafeReleaseDefaults()
+        public void Readme_DocumentsV2StandaloneServerAssembliesAndNotLegacyDll()
         {
-            var path = Path.Combine(RepoRoot, "Config", "cloak_palette.json");
-            Assert.True(File.Exists(path));
-
-            CloakPaletteConfig.ApplyDefaults();
-            try
-            {
-                Assert.True(CloakPaletteConfig.TryApplyPaletteJson(File.ReadAllText(path)));
-                Assert.False(CloakPaletteConfig.DebugLogging);
-                Assert.False(CloakPaletteConfig.MaskResolutionDebugLogging);
-                Assert.False(CloakPaletteConfig.MapIconDebugLogging);
-                Assert.False(CloakPaletteConfig.DumpDiscoveredTextures);
-                Assert.False(CloakPaletteConfig.SpritesheetOverlayText);
-                Assert.InRange(CloakPaletteConfig.HeroMeshRescanIntervalFrames, 1, 60);
-            }
-            finally
-            {
-                CloakPaletteConfig.ApplyDefaults();
-            }
+            var readme = File.ReadAllText(Path.Combine(RepoRoot, "README.md"));
+            Assert.Contains("HornetCloakColor.SSMP.Server.dll", readme);
+            Assert.Contains("HornetCloakColor.Protocol.dll", readme);
+            Assert.Contains("HornetCloakColor.SSMP.Client.dll", readme);
         }
     }
 }

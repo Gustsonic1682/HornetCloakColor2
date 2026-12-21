@@ -208,41 +208,83 @@ namespace HornetCloakColor.Tests
         }
 
         [Fact]
-        public void CloakPaletteConfig_ParsesJsonAndAllowlistWildcards()
+        public void CloakDebugConfig_ParsesAllowlistWildcardsAndSweepDelays()
         {
-            CloakPaletteConfig.ApplyDefaults();
+            CloakDebugConfig.ApplyDefaults();
             try
             {
-                const string json = """
-                {
-                  "debugLogging": true,
-                  "maskResolutionDebugLogging": true,
-                  "mapIconDebugLogging": true,
-                  "spritesheetOverlayText": true,
-                  "heroMeshRescanIntervalFrames": 12,
-                  "dumpDiscoveredTextures": true,
-                  "missingMaskDumpAllowlist": ["exact_frame.png", "witch_*"],
-                  "missingMaskDumpAllowlistSweepDelaysSec": [5, 30.5]
-                }
-                """;
+                Assert.False(CloakDebugConfig.DebugLogging);
+                Assert.False(CloakDebugConfig.MaskResolutionDebugLogging);
+                Assert.False(CloakDebugConfig.MapIconDebugLogging);
+                Assert.False(CloakDebugConfig.DumpDiscoveredTextures);
+                Assert.False(CloakDebugConfig.SpritesheetOverlayText);
+                Assert.Equal(4, CloakDebugConfig.HeroMeshRescanIntervalFrames);
 
-                Assert.True(CloakPaletteConfig.TryApplyPaletteJson(json));
-                Assert.True(CloakPaletteConfig.DebugLogging);
-                Assert.True(CloakPaletteConfig.MaskResolutionDebugLogging);
-                Assert.True(CloakPaletteConfig.MapIconDebugLogging);
-                Assert.True(CloakPaletteConfig.SpritesheetOverlayText);
-                Assert.Equal(12, CloakPaletteConfig.HeroMeshRescanIntervalFrames);
-                Assert.True(CloakPaletteConfig.DumpDiscoveredTextures);
-                Assert.Equal(new[] { 5f, 30.5f }, CloakPaletteConfig.MissingMaskDumpAllowlistSweepDelaysSec);
+                CloakDebugConfig.ParseAllowlist("exact_frame.png, witch_*");
+                Assert.True(CloakDebugConfig.ShouldAutoDumpMissingMask("exact_frame"));
+                Assert.True(CloakDebugConfig.ShouldAutoDumpMissingMask("EXACT_FRAME.png"));
+                Assert.True(CloakDebugConfig.ShouldAutoDumpMissingMask("witch_down_slash0001"));
+                Assert.False(CloakDebugConfig.ShouldAutoDumpMissingMask("other_frame"));
 
-                Assert.True(CloakPaletteConfig.ShouldAutoDumpMissingMask("exact_frame"));
-                Assert.True(CloakPaletteConfig.ShouldAutoDumpMissingMask("EXACT_FRAME.png"));
-                Assert.True(CloakPaletteConfig.ShouldAutoDumpMissingMask("witch_down_slash0001"));
-                Assert.False(CloakPaletteConfig.ShouldAutoDumpMissingMask("other_frame"));
+                var delays = CloakDebugConfig.ParseSweepDelays("5, 30.5, -1, invalid");
+                Assert.Equal(new[] { 5f, 30.5f }, delays);
             }
             finally
             {
-                CloakPaletteConfig.ApplyDefaults();
+                CloakDebugConfig.ApplyDefaults();
+            }
+        }
+
+        [Fact]
+        public void HornetCloakColorInterop_PriorityModifiersOrderAndDisposeCleanly()
+        {
+            using var high = HornetCloakColorInterop.RegisterCloakModifier(
+                priority: 100,
+                c => new CloakColor(c.R, c.G, (byte)(c.B + 50)));
+            using var low = HornetCloakColorInterop.RegisterCloakModifier(
+                priority: 10,
+                c => new CloakColor((byte)(c.R + 10), c.G, c.B));
+
+            var combined = HornetCloakColorInterop.ApplyCloakColorModifiers(new CloakColor(1, 2, 3));
+            Assert.Equal(new CloakColor(11, 2, 53), combined);
+
+            high.Dispose();
+            var afterDispose = HornetCloakColorInterop.ApplyCloakColorModifiers(new CloakColor(1, 2, 3));
+            Assert.Equal(new CloakColor(11, 2, 3), afterDispose);
+        }
+
+        [Fact]
+        public void CloakAndUsernameConfig_EditingCustomHexAutoSwitchesPresetOnce()
+        {
+            var tmpCfg = Path.Combine(Path.GetTempPath(), $"hcc_test_{Guid.NewGuid():N}.cfg");
+            try
+            {
+                var cfgFile = new BepInEx.Configuration.ConfigFile(tmpCfg, saveOnInit: false);
+                var cloakCfg = new CloakColorConfig(cfgFile);
+                var userCfg = new UsernameColorConfig(cfgFile);
+
+                var cloakEvents = 0;
+                cloakCfg.ColorChanged += _ => cloakEvents++;
+                var userEvents = 0;
+                userCfg.UsernameTintChanged += () => userEvents++;
+
+                Assert.Equal(CloakPreset.Default, cloakCfg.PresetChoice.Value);
+                cloakCfg.CustomHex.Value = "#112233";
+
+                Assert.Equal(CloakPreset.Custom, cloakCfg.PresetChoice.Value);
+                Assert.Equal(new CloakColor(0x11, 0x22, 0x33), cloakCfg.CurrentColor);
+                Assert.Equal(1, cloakEvents);
+
+                Assert.Equal(UsernamePreset.Disabled, userCfg.PresetChoice.Value);
+                userCfg.CustomHex.Value = "#445566";
+
+                Assert.Equal(UsernamePreset.Custom, userCfg.PresetChoice.Value);
+                Assert.Equal(new CloakColor(0x44, 0x55, 0x66), userCfg.ResolveRgb(cloakCfg));
+                Assert.Equal(1, userEvents);
+            }
+            finally
+            {
+                if (File.Exists(tmpCfg)) File.Delete(tmpCfg);
             }
         }
 

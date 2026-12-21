@@ -93,7 +93,7 @@ namespace HornetCloakColor.Client
         {
             if (_networkPlayerId.HasValue
                 && !_color.Equals(color)
-                && CloakPaletteConfig.LogMapIconDiagnostics)
+                && CloakDebugConfig.LogMapIconDiagnostics)
             {
                 Log.Info($"MapMaskTint: remote player {_networkPlayerId.Value} color updated {_color} -> {color}");
             }
@@ -181,7 +181,7 @@ namespace HornetCloakColor.Client
 
         private void DumpHierarchyOnce()
         {
-            if (_diagDumped || !CloakPaletteConfig.DebugLogging) return;
+            if (_diagDumped || !CloakDebugConfig.DebugLogging) return;
             _diagDumped = true;
 
             var sb = new StringBuilder();

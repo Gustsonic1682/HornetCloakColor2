@@ -228,7 +228,7 @@ namespace HornetCloakColor.Client
             _eligibleCache.Add(renderer);
             _eligibleSprite[renderer] = sprite;
 
-            if (CloakPaletteConfig.DebugLogging && _loggedRendererIds.Add(renderer.GetInstanceID()))
+            if (CloakDebugConfig.DebugLogging && _loggedRendererIds.Add(renderer.GetInstanceID()))
             {
                 var tex = renderer.sharedMaterial != null ? renderer.sharedMaterial.mainTexture : null;
                 var texName = tex != null ? tex.name : "(null)";
@@ -248,7 +248,7 @@ namespace HornetCloakColor.Client
 
         private void MaybeLogIgnoredTexture(MeshRenderer renderer, tk2dBaseSprite sprite)
         {
-            if (!CloakPaletteConfig.DebugLogging) return;
+            if (!CloakDebugConfig.DebugLogging) return;
             var shared = renderer.sharedMaterial;
             if (shared == null || !shared.HasProperty(CloakShaderManager.MainTexId)) return;
             var tex = shared.mainTexture;

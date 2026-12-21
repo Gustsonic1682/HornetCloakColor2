@@ -9,9 +9,13 @@ namespace HornetCloakColor.Client
 {
     /// <summary>
     /// BepInEx configuration for the local player's cloak color.
+    /// Editing <see cref="CustomHex"/> while another preset is active automatically switches
+    /// <see cref="PresetChoice"/> to <see cref="CloakPreset.Custom"/> so changes take effect immediately.
     /// </summary>
     internal class CloakColorConfig
     {
+        private bool _suppressNotification;
+
         public ConfigEntry<CloakPreset> PresetChoice { get; }
         public ConfigEntry<string> CustomHex { get; }
         /// <summary>Shader <c>_TargetSat</c> for non-grey cloak colors; scales texel saturation before hue tint.</summary>
@@ -53,9 +57,31 @@ namespace HornetCloakColor.Client
                     new ConfigurationManagerAttributes { Order = 3 },
                     (ConfigEntryFactory.MenuElementGenerator)CloakTextureSaturationModMenuElement.TryCreateElement));
 
-            PresetChoice.SettingChanged += (_, _) => ColorChanged?.Invoke(EffectiveColor);
-            CustomHex.SettingChanged += (_, _) => ColorChanged?.Invoke(EffectiveColor);
-            TextureSaturationBoost.SettingChanged += (_, _) => ColorChanged?.Invoke(EffectiveColor);
+            PresetChoice.SettingChanged += (_, _) => RaiseIfNotSuppressed();
+            CustomHex.SettingChanged += (_, _) =>
+            {
+                if (PresetChoice.Value != CloakPreset.Custom && CloakColor.TryParse(CustomHex.Value, out _))
+                {
+                    _suppressNotification = true;
+                    try
+                    {
+                        PresetChoice.Value = CloakPreset.Custom;
+                    }
+                    finally
+                    {
+                        _suppressNotification = false;
+                    }
+                }
+
+                RaiseIfNotSuppressed();
+            };
+            TextureSaturationBoost.SettingChanged += (_, _) => RaiseIfNotSuppressed();
+        }
+
+        private void RaiseIfNotSuppressed()
+        {
+            if (!_suppressNotification)
+                ColorChanged?.Invoke(EffectiveColor);
         }
 
         public CloakColor CurrentColor => ColorPresetCatalog.ResolveCloak(PresetChoice.Value, CustomHex.Value);

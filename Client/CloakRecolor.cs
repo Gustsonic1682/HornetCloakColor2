@@ -17,7 +17,7 @@ namespace HornetCloakColor.Client
     /// mask PNGs under <c>CloakMasks/</c>.
     ///
     /// Mesh renderers are cached and the hierarchy is re-scanned every
-    /// <see cref="CloakPaletteConfig.HeroMeshRescanIntervalFrames"/> (default 4) instead of every frame,
+    /// <see cref="CloakDebugConfig.HeroMeshRescanIntervalFrames"/> (default 4) instead of every frame,
     /// while <see cref="CloakMaterialApplier.Apply"/> still runs every <c>LateUpdate</c> so tk2d material swaps stay tinted.
     /// Pre-draw: <see cref="Camera.onPreRender"/> on the built-in render pipeline; on SRP,
     /// <see cref="RenderPipelineManager.beginCameraRendering"/> (registered only when a scriptable pipeline asset is set).
@@ -246,7 +246,7 @@ namespace HornetCloakColor.Client
         private void RebuildMeshCache()
         {
             _meshCacheInvalid = false;
-            _meshRescanCountdown = Mathf.Max(1, CloakPaletteConfig.HeroMeshRescanIntervalFrames);
+            _meshRescanCountdown = Mathf.Max(1, CloakDebugConfig.HeroMeshRescanIntervalFrames);
             _meshCache.Clear();
             _meshCacheSet.Clear();
             _meshScratch.Clear();

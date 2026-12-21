@@ -89,7 +89,7 @@ namespace HornetCloakColor.Client
                 if (_maskIndex != null) return _maskIndex;
                 var dir = string.IsNullOrEmpty(PluginDir) ? string.Empty : Path.Combine(PluginDir, "CloakMasks");
                 _maskIndex = MaskIndex.BuildFromDirectory(dir);
-                if (CloakPaletteConfig.DebugLogging)
+                if (CloakDebugConfig.DebugLogging)
                 {
                     Log.Info($"[CloakMasks] Indexed {_maskIndex.Tk2dMaskCount} tk2d mask(s) and {_maskIndex.Texture2DMaskCount} Texture2D mask(s).");
                 }
@@ -218,7 +218,7 @@ namespace HornetCloakColor.Client
                 CloakMaterialApplier.InvalidateAll();
                 CloakSpriteRendererTint.InvalidateAll();
 
-                if (CloakPaletteConfig.DebugLogging)
+                if (CloakDebugConfig.DebugLogging)
                     Log.Info($"[CloakMasks] Evicted {evictedTextures.Count} transient mask texture(s) on scene unload.");
             }
         }
@@ -236,16 +236,16 @@ namespace HornetCloakColor.Client
             var textureName = texture != null ? texture.name : null;
             if (!Index.TryResolveTexture2DMaskPath(textureName, spriteName, out var path))
             {
-                if (CloakPaletteConfig.DumpDiscoveredTextures && texture != null && texture.width > 0 && texture.height > 0)
+                if (CloakDebugConfig.DumpDiscoveredTextures && texture != null && texture.width > 0 && texture.height > 0)
                 {
-                    if (!string.IsNullOrWhiteSpace(textureName) && CloakPaletteConfig.ShouldAutoDumpMissingMask(textureName))
+                    if (!string.IsNullOrWhiteSpace(textureName) && CloakDebugConfig.ShouldAutoDumpMissingMask(textureName))
                     {
                         var dumpPath = Path.Combine(PluginDir, "CloakMasks", "Texture2D", $"{CloakDiskNames.SanitizeFileStem(textureName)}.png");
                         MaybeDumpDiscoveredTextureFiles(texture, dumpPath, createEmptyMask: true, missingMaskAutoDump: true);
                     }
                     else if (!string.IsNullOrWhiteSpace(spriteName)
                              && !string.Equals(spriteName, textureName, StringComparison.Ordinal)
-                             && CloakPaletteConfig.ShouldAutoDumpMissingMask(spriteName))
+                             && CloakDebugConfig.ShouldAutoDumpMissingMask(spriteName))
                     {
                         var dumpPath = Path.Combine(PluginDir, "CloakMasks", "Texture2D", $"{CloakDiskNames.SanitizeFileStem(spriteName)}.png");
                         MaybeDumpDiscoveredTextureFiles(texture, dumpPath, createEmptyMask: true, missingMaskAutoDump: true);
@@ -284,8 +284,8 @@ namespace HornetCloakColor.Client
             maskTex.name = $"CloakMask:Texture2D/{stem}";
             ByTexture2DMaskName[path] = maskTex;
 
-            if (texture != null && CloakPaletteConfig.DumpDiscoveredTextures
-                && CloakPaletteConfig.ShouldAutoDumpMissingMask(textureName ?? spriteName))
+            if (texture != null && CloakDebugConfig.DumpDiscoveredTextures
+                && CloakDebugConfig.ShouldAutoDumpMissingMask(textureName ?? spriteName))
             {
                 MaybeDumpDiscoveredTextureFiles(texture, path, createEmptyMask: false);
             }
@@ -316,7 +316,7 @@ namespace HornetCloakColor.Client
             var materialStemRaw = CloakDiskNames.MaterialSpritesheetStem(materialName);
             var compositeKey = new MaskCacheKey(texId, stemPrimary, materialStemRaw);
 
-            var logDetail = CloakPaletteConfig.LogMaskResolutionDiagnostics
+            var logDetail = CloakDebugConfig.LogMaskResolutionDiagnostics
                             && !MaskDiagLoggedCompositeKeys.Contains(compositeKey);
 
             void FinishMaskDiag()
@@ -345,7 +345,7 @@ namespace HornetCloakColor.Client
             var texName = string.IsNullOrEmpty(mainTex.name) ? $"tex_{texId}" : mainTex.name;
             if (!Index.TryResolveTk2dMaskPath(tk2dCollectionName, texName, materialName, out var resolvedPath))
             {
-                if (CloakPaletteConfig.DumpDiscoveredTextures && CloakPaletteConfig.ShouldAutoDumpMissingMask(mainTex.name))
+                if (CloakDebugConfig.DumpDiscoveredTextures && CloakDebugConfig.ShouldAutoDumpMissingMask(mainTex.name))
                 {
                     var dumpPath = Path.Combine(PluginDir, "CloakMasks", stemPrimary, $"{CloakDiskNames.SanitizeFileStem(texName)}.png");
                     MaybeDumpDiscoveredTextureFiles(mainTex, dumpPath, createEmptyMask: true, missingMaskAutoDump: true);
@@ -398,7 +398,7 @@ namespace HornetCloakColor.Client
             ByMaskFilePath[resolvedPath] = maskTex;
             ByTextureCollectionKey[compositeKey] = maskTex;
 
-            if (CloakPaletteConfig.DumpDiscoveredTextures)
+            if (CloakDebugConfig.DumpDiscoveredTextures)
                 MaybeDumpDiscoveredTextureFiles(mainTex, resolvedPath, createEmptyMask: false);
 
             mask = maskTex;
@@ -413,9 +413,9 @@ namespace HornetCloakColor.Client
 
         public static void SweepAllowlistedLoadedTexturesForMissingMaskDumps()
         {
-            var hasAllowEntries = (CloakPaletteConfig.MissingMaskDumpAllowlist?.Count ?? 0) > 0
-                                  || (CloakPaletteConfig.MissingMaskDumpAllowlistPrefixes?.Count ?? 0) > 0;
-            if (!hasAllowEntries || string.IsNullOrEmpty(PluginDir) || !CloakPaletteConfig.DumpDiscoveredTextures)
+            var hasAllowEntries = (CloakDebugConfig.MissingMaskDumpAllowlist?.Count ?? 0) > 0
+                                  || (CloakDebugConfig.MissingMaskDumpAllowlistPrefixes?.Count ?? 0) > 0;
+            if (!hasAllowEntries || string.IsNullOrEmpty(PluginDir) || !CloakDebugConfig.DumpDiscoveredTextures)
                 return;
 
             var texes = Resources.FindObjectsOfTypeAll<Texture2D>();
@@ -428,7 +428,7 @@ namespace HornetCloakColor.Client
                     continue;
 
                 var stem = CloakDiskNames.SanitizeFileStem(tex.name);
-                if (stem.Length == 0 || !CloakPaletteConfig.ShouldAutoDumpMissingMask(tex.name))
+                if (stem.Length == 0 || !CloakDebugConfig.ShouldAutoDumpMissingMask(tex.name))
                     continue;
 
                 matched++;
@@ -503,7 +503,7 @@ namespace HornetCloakColor.Client
             bool createEmptyMask,
             bool missingMaskAutoDump = false)
         {
-            if (!CloakPaletteConfig.DumpDiscoveredTextures)
+            if (!CloakDebugConfig.DumpDiscoveredTextures)
                 return;
 
             var logTag = missingMaskAutoDump ? "missingMaskDump" : "dumpDiscoveredTextures";

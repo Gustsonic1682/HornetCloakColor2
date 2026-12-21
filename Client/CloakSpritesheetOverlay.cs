@@ -6,7 +6,7 @@ using UnityEngine;
 namespace HornetCloakColor.Client
 {
     /// <summary>
-    /// Optional on-screen overlay (gated by <see cref="CloakPaletteConfig.SpritesheetOverlayText"/>)
+    /// Optional on-screen overlay (gated by <see cref="CloakDebugConfig.SpritesheetOverlayText"/>)
     /// listing which mask PNG paths correspond to the hero's active spritesheets this frame.
     ///
     /// <para>
@@ -38,7 +38,7 @@ namespace HornetCloakColor.Client
 
         public static void EnsureCreated()
         {
-            if (!CloakPaletteConfig.SpritesheetOverlayText)
+            if (!CloakDebugConfig.SpritesheetOverlayText)
                 return;
 
             if (Instance != null)
@@ -57,7 +57,7 @@ namespace HornetCloakColor.Client
 
         private void LateUpdate()
         {
-            if (!CloakPaletteConfig.SpritesheetOverlayText)
+            if (!CloakDebugConfig.SpritesheetOverlayText)
             {
                 _displayText = string.Empty;
                 return;
@@ -83,7 +83,7 @@ namespace HornetCloakColor.Client
 
         private void OnGUI()
         {
-            if (!CloakPaletteConfig.SpritesheetOverlayText || string.IsNullOrEmpty(_displayText))
+            if (!CloakDebugConfig.SpritesheetOverlayText || string.IsNullOrEmpty(_displayText))
                 return;
 
             EnsureStyles();

@@ -83,12 +83,12 @@ namespace HornetCloakColor.Client
                 var iconTransform = ResolveWideMapCompassIcon(__instance);
                 if (iconTransform == null)
                 {
-                    if (CloakPaletteConfig.DebugLogging)
+                    if (CloakDebugConfig.DebugLogging)
                         Log.Warn("InventoryWideMap: could not resolve compass icon transform in UpdatePositions postfix");
                     return;
                 }
 
-                if (CloakPaletteConfig.DebugLogging)
+                if (CloakDebugConfig.DebugLogging)
                     Log.Info($"InventoryWideMap.UpdatePositions tint -> {iconTransform.name}");
 
                 LocalMapMaskTint.RefreshObject(iconTransform.gameObject, plugin.ColorConfig.EffectiveColor);
@@ -127,7 +127,7 @@ namespace HornetCloakColor.Client
                     : icon.name == "Compass Icon";
                 if (!isCompass) return;
 
-                if (CloakPaletteConfig.DebugLogging)
+                if (CloakDebugConfig.DebugLogging)
                     Log.Info($"InventoryWideMap.PositionIcon compass tint (isActive={isActive}) -> {icon.name}");
 
                 LocalMapMaskTint.RefreshObject(icon.gameObject, plugin.ColorConfig.EffectiveColor);

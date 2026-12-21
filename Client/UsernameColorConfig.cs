@@ -6,9 +6,15 @@ using Silksong.ModMenu.Plugin;
 
 namespace HornetCloakColor.Client
 {
-    /// <summary>SSMP multiplayer name tint (separate RGB from cloak).</summary>
+    /// <summary>
+    /// SSMP multiplayer name tint (separate RGB from cloak).
+    /// Editing <see cref="CustomHex"/> while another preset is active automatically switches
+    /// <see cref="PresetChoice"/> to <see cref="UsernamePreset.Custom"/>.
+    /// </summary>
     internal class UsernameColorConfig
     {
+        private bool _suppressNotification;
+
         public ConfigEntry<UsernamePreset> PresetChoice { get; }
         public ConfigEntry<string> CustomHex { get; }
 
@@ -35,8 +41,30 @@ namespace HornetCloakColor.Client
                     new ConfigurationManagerAttributes { Order = 5 },
                     (ConfigEntryFactory.MenuElementGenerator)HexColorModMenuElement.TryCreateElement));
 
-            PresetChoice.SettingChanged += (_, _) => UsernameTintChanged?.Invoke();
-            CustomHex.SettingChanged += (_, _) => UsernameTintChanged?.Invoke();
+            PresetChoice.SettingChanged += (_, _) => RaiseIfNotSuppressed();
+            CustomHex.SettingChanged += (_, _) =>
+            {
+                if (PresetChoice.Value != UsernamePreset.Custom && CloakColor.TryParse(CustomHex.Value, out _))
+                {
+                    _suppressNotification = true;
+                    try
+                    {
+                        PresetChoice.Value = UsernamePreset.Custom;
+                    }
+                    finally
+                    {
+                        _suppressNotification = false;
+                    }
+                }
+
+                RaiseIfNotSuppressed();
+            };
+        }
+
+        private void RaiseIfNotSuppressed()
+        {
+            if (!_suppressNotification)
+                UsernameTintChanged?.Invoke();
         }
 
         internal bool IsDisabled => PresetChoice.Value == UsernamePreset.Disabled;

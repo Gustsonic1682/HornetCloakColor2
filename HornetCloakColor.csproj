@@ -64,10 +64,6 @@
     <Folder Remove="thunderstore/temp;thunderstore/dist" />
     <None Include="README.md" Pack="True" PackagePath="README.md" />
     <None Include="thunderstore/icon.png" Pack="True" PackagePath="icon.png" Condition="Exists('thunderstore/icon.png')" />
-    <None Include="Config\cloak_palette.json">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Link>cloak_palette.json</Link>
-    </None>
     <!-- Shipped mask PNGs only. *-original.png files are local texture dumps, not masks. -->
     <None Include="CloakMasks\**\*.*" Exclude="CloakMasks\**\*-original.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -142,7 +138,6 @@
       <Binaries Include="$(TargetDir)HornetCloakColor.SSMP.Server.pdb" LocalDir="/" Condition="Exists('$(TargetDir)HornetCloakColor.SSMP.Server.pdb')" />
       <Binaries Include="$(TargetDir)HornetCloakColor.SSMP.Client.dll" LocalDir="/" Condition="Exists('$(TargetDir)HornetCloakColor.SSMP.Client.dll')" />
       <Binaries Include="$(TargetDir)HornetCloakColor.SSMP.Client.pdb" LocalDir="/" Condition="Exists('$(TargetDir)HornetCloakColor.SSMP.Client.pdb')" />
-      <Binaries Include="$(TargetDir)cloak_palette.json" LocalDir="/" Condition="Exists('$(TargetDir)cloak_palette.json')" />
       <_CloakMaskShipped Include="$(MSBuildProjectDirectory)\CloakMasks\**\*.*" Exclude="$(MSBuildProjectDirectory)\CloakMasks\**\*-original.png" Condition="Exists('$(MSBuildProjectDirectory)\CloakMasks')" />
     </ItemGroup>
 

@@ -31,10 +31,10 @@ namespace HornetCloakColor
             Instance = this;
             LogSource = Logger;
 
-            CloakPaletteConfig.Load();
+            CloakDebugConfig.Bind(Config);
             CloakSpritesheetOverlay.EnsureCreated();
 
-            var sweepDelays = CloakPaletteConfig.MissingMaskDumpAllowlistSweepDelaysSec;
+            var sweepDelays = CloakDebugConfig.MissingMaskDumpAllowlistSweepDelaysSec;
             if (sweepDelays != null && sweepDelays.Length > 0)
                 StartCoroutine(AllowlistMissingMaskSweepRoutine(sweepDelays));
 
@@ -81,9 +81,16 @@ namespace HornetCloakColor
 
         private void OnConfigColorChanged(CloakColor color)
         {
-            if (CloakPaletteConfig.DebugLogging)
+            if (CloakDebugConfig.DebugLogging)
                 Log.Info($"Cloak color changed to {color}");
 
+            ApplyAndSyncLocalCloak(color);
+        }
+
+        internal void RefreshFromInterop() => ApplyAndSyncLocalCloak(ColorConfig.EffectiveColor);
+
+        private void ApplyAndSyncLocalCloak(CloakColor color)
+        {
             if (HeroController.SilentInstance != null)
                 CloakColorApplier.Apply(HeroController.SilentInstance.gameObject, color);
 
@@ -118,7 +125,7 @@ namespace HornetCloakColor
 
         public CloakColor GetLocalUsernameRgb() => UsernameColorConfig.ResolveRgb(ColorConfig);
 
-        public bool LogMapIconDiagnostics => CloakPaletteConfig.LogMapIconDiagnostics;
+        public bool LogMapIconDiagnostics => CloakDebugConfig.LogMapIconDiagnostics;
 
         public bool IsPluginLoaded(string pluginGuid) => Chainloader.PluginInfos.ContainsKey(pluginGuid);
 

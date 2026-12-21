@@ -1,17 +1,51 @@
 using System;
+using System.Collections.Generic;
 using HornetCloakColor.Shared;
 using UnityEngine;
 
 namespace HornetCloakColor.Interop
 {
     /// <summary>
-    /// Hooks for other mods (e.g. SSMP Essentials). Subscribe from your plugin after HornetCloakColor loads.
+    /// Hooks for other mods (e.g. SSMP Essentials). Subscribe via priority-ordered
+    /// <see cref="RegisterCloakModifier"/> / <see cref="RegisterUsernameModifier"/> (returns <see cref="IDisposable"/>)
+    /// or the legacy C# events. Call <see cref="RequestRefresh"/> whenever your mod's dynamic state changes.
     /// </summary>
     public static class HornetCloakColorInterop
     {
+        private sealed class ModifierEntry<TDelegate>
+        {
+            public readonly int Priority;
+            public readonly long Order;
+            public readonly TDelegate Callback;
+
+            public ModifierEntry(int priority, long order, TDelegate callback)
+            {
+                Priority = priority;
+                Order = order;
+                Callback = callback;
+            }
+        }
+
+        private sealed class Subscription : IDisposable
+        {
+            private Action? _unsubscribe;
+            public Subscription(Action unsubscribe) => _unsubscribe = unsubscribe;
+            public void Dispose()
+            {
+                var action = _unsubscribe;
+                _unsubscribe = null;
+                action?.Invoke();
+            }
+        }
+
+        private static readonly object Gate = new();
+        private static readonly List<ModifierEntry<Func<CloakColor, CloakColor>>> CloakModifiers = new();
+        private static readonly List<ModifierEntry<Func<UsernameTintContext, Color?>>> UsernameModifiers = new();
+        private static long _nextOrder;
+
         /// <summary>
         /// Fired for the local player's cloak color after config presets are resolved and before apply + network send.
-        /// Chain multiple subscribers in registration order.
+        /// Prefer <see cref="RegisterCloakModifier"/> for deterministic priority ordering and disposal.
         /// </summary>
         public static event Func<CloakColor, CloakColor>? ModifyLocalCloakColorBeforeApply;
 
@@ -25,13 +59,91 @@ namespace HornetCloakColor.Interop
         /// </summary>
         public static event Func<UsernameTintContext, Color?>? ResolveRemoteUsernameTint;
 
+        /// <summary>
+        /// Registers a cloak color modifier executed in ascending <paramref name="priority"/> order
+        /// (higher priority runs later and can override lower-priority modifiers).
+        /// Dispose the returned handle to unregister.
+        /// </summary>
+        public static IDisposable RegisterCloakModifier(int priority, Func<CloakColor, CloakColor> modifier)
+        {
+            if (modifier == null) throw new ArgumentNullException(nameof(modifier));
+
+            ModifierEntry<Func<CloakColor, CloakColor>> entry;
+            lock (Gate)
+            {
+                entry = new ModifierEntry<Func<CloakColor, CloakColor>>(priority, ++_nextOrder, modifier);
+                CloakModifiers.Add(entry);
+                CloakModifiers.Sort((a, b) =>
+                {
+                    var cmp = a.Priority.CompareTo(b.Priority);
+                    return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
+                });
+            }
+
+            return new Subscription(() =>
+            {
+                lock (Gate) CloakModifiers.Remove(entry);
+            });
+        }
+
+        /// <summary>
+        /// Registers a username tint resolver evaluated in descending <paramref name="priority"/> order
+        /// (first non-null result wins). Applies to both local and remote contexts (inspect <see cref="UsernameTintContext.IsLocalPlayer"/>).
+        /// </summary>
+        public static IDisposable RegisterUsernameModifier(int priority, Func<UsernameTintContext, Color?> resolver)
+        {
+            if (resolver == null) throw new ArgumentNullException(nameof(resolver));
+
+            ModifierEntry<Func<UsernameTintContext, Color?>> entry;
+            lock (Gate)
+            {
+                entry = new ModifierEntry<Func<UsernameTintContext, Color?>>(priority, ++_nextOrder, resolver);
+                UsernameModifiers.Add(entry);
+                UsernameModifiers.Sort((a, b) =>
+                {
+                    var cmp = b.Priority.CompareTo(a.Priority);
+                    return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
+                });
+            }
+
+            return new Subscription(() =>
+            {
+                lock (Gate) UsernameModifiers.Remove(entry);
+            });
+        }
+
+        /// <summary>
+        /// Re-evaluates all modifiers and immediately re-applies local cloak, map icon, username visual, and SSMP sync.
+        /// </summary>
+        public static void RequestRefresh() =>
+            HornetCloakColorPlugin.Instance?.RefreshFromInterop();
+
         public static CloakColor ApplyCloakColorModifiers(CloakColor color)
         {
-            if (ModifyLocalCloakColorBeforeApply == null) return color;
             var c = color;
-            foreach (var handler in ModifyLocalCloakColorBeforeApply.GetInvocationList())
+
+            Func<CloakColor, CloakColor>[]? snapshot = null;
+            lock (Gate)
             {
-                c = ((Func<CloakColor, CloakColor>)handler)(c);
+                if (CloakModifiers.Count > 0)
+                {
+                    snapshot = new Func<CloakColor, CloakColor>[CloakModifiers.Count];
+                    for (var i = 0; i < CloakModifiers.Count; i++)
+                        snapshot[i] = CloakModifiers[i].Callback;
+                }
+            }
+
+            if (snapshot != null)
+            {
+                for (var i = 0; i < snapshot.Length; i++)
+                    c = snapshot[i](c);
+            }
+
+            var legacy = ModifyLocalCloakColorBeforeApply;
+            if (legacy != null)
+            {
+                foreach (var handler in legacy.GetInvocationList())
+                    c = ((Func<CloakColor, CloakColor>)handler)(c);
             }
 
             return c;
@@ -44,20 +156,42 @@ namespace HornetCloakColor.Interop
             InvokeUsernameChain(ResolveRemoteUsernameTint, ctx);
 
         private static Color? InvokeUsernameChain(
-            Func<UsernameTintContext, Color?>? chain,
+            Func<UsernameTintContext, Color?>? legacyChain,
             in UsernameTintContext ctx)
         {
-            if (chain == null) return null;
-            foreach (var handler in chain.GetInvocationList())
+            Func<UsernameTintContext, Color?>[]? snapshot = null;
+            lock (Gate)
             {
-                var r = ((Func<UsernameTintContext, Color?>)handler)(ctx);
-                if (r.HasValue) return r;
+                if (UsernameModifiers.Count > 0)
+                {
+                    snapshot = new Func<UsernameTintContext, Color?>[UsernameModifiers.Count];
+                    for (var i = 0; i < UsernameModifiers.Count; i++)
+                        snapshot[i] = UsernameModifiers[i].Callback;
+                }
+            }
+
+            if (snapshot != null)
+            {
+                for (var i = 0; i < snapshot.Length; i++)
+                {
+                    var r = snapshot[i](ctx);
+                    if (r.HasValue) return r;
+                }
+            }
+
+            if (legacyChain != null)
+            {
+                foreach (var handler in legacyChain.GetInvocationList())
+                {
+                    var r = ((Func<UsernameTintContext, Color?>)handler)(ctx);
+                    if (r.HasValue) return r;
+                }
             }
 
             return null;
         }
 
-        /// <summary>Local cloak RGB after config + <see cref="ModifyLocalCloakColorBeforeApply"/>.</summary>
+        /// <summary>Local cloak RGB after config + modifiers.</summary>
         public static CloakColor GetLocalCloakColorAfterModifiers() =>
             HornetCloakColorPlugin.Instance?.ColorConfig.EffectiveColor ?? CloakColor.Default;
 
@@ -67,7 +201,7 @@ namespace HornetCloakColor.Interop
     }
 
     /// <summary>
-    /// Context for <see cref="HornetCloakColorInterop.ResolveLocalUsernameTint"/> / <c>ResolveRemoteUsernameTint</c>.
+    /// Context for <see cref="HornetCloakColorInterop.RegisterUsernameModifier"/> / legacy username events.
     /// </summary>
     public readonly struct UsernameTintContext
     {
