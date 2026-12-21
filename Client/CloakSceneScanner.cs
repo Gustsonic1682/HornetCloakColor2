@@ -11,40 +11,15 @@ using UnityEngine.SceneManagement;
 namespace HornetCloakColor.Client
 {
     /// <summary>
-    /// Scene-wide fallback: tints orphan <see cref="tk2dSprite"/>s whose atlas has a matching
-    /// mask PNG under <c>CloakMasks/</c>.
-    ///
-    /// Catches renderers spawned <i>outside</i> the local <see cref="HeroController"/> hero hierarchy and outside
-    /// SSMP&apos;s <c>Player Container *</c> pooled bodies (those use <see cref="CloakRecolor"/> per player).
-    /// Sprites under <see cref="HeroController.instance"/> are never enrolled: their <c>Awake</c> often runs before
-    /// <see cref="CloakRecolor"/> attaches, which previously left attack meshes on the orphan path while pipeline
-    /// refresh was skipped once <see cref="CloakRecolor"/> existed — breaking dash frames that swap materials without
-    /// <c>UpdateColors</c>.
-    /// Examples: steam-vent recoil, item-get pose, <c>Knight Spike Death(Clone)</c>.
+    /// Event-driven scene coordinator for orphan Hornet sprites (steam-vent recoil, item-get pose,
+    /// <c>Knight Spike Death(Clone)</c>, diving-bell <see cref="SpriteRenderer"/>s) and scene-unload
+    /// eviction of transient masks.
     ///
     /// <para>
-    /// Discovery has two paths:
+    /// Discovery runs via <see cref="CloakTk2dHarmonyPatcher"/> (<c>Awake</c> + <c>UpdateMaterial</c>)
+    /// plus a single budget-sliced scan on <see cref="SceneManager.activeSceneChanged"/> for pre-placed
+    /// inactive <see cref="SpriteRenderer"/>s — no periodic <c>FindObjectsByType</c> polling.
     /// </para>
-    /// <list type="bullet">
-    ///   <item>
-    ///     <see cref="OnSpriteSpawned"/> is called from a Harmony postfix on
-    ///     <c>tk2dSprite.Awake</c> (see <see cref="CloakSpawnHookHarmonyPatcher"/>) so newly-
-    ///     spawned masked sprites are tinted on the same frame they appear. This is the
-    ///     latency-sensitive path that catches transient effects (death animations, etc.).
-    ///   </item>
-    ///   <item>
-    ///     A budget-sliced full <see cref="FindObjectsByType{T}(FindObjectsSortMode)"/> walk
-    ///     runs on scene change and on a slow backstop (<see cref="RescanIntervalSec"/>),
-    ///     for any sprite the spawn hook missed (e.g. material assigned after Awake).
-    ///   </item>
-    /// </list>
-    /// <para>
-    /// Per-frame work walks the cached eligible-renderer list and calls the memoized
-    /// <see cref="CloakMaterialApplier.Apply"/>, which is essentially free when nothing changed.
-    /// </para>
-    ///
-    /// Runs late (high <see cref="DefaultExecutionOrderAttribute"/>) so it executes after
-    /// tk2d's LateUpdate, avoiding a frame where newly spawned masked sprites are left untinted.
     /// </summary>
     [DefaultExecutionOrder(10000)]
     [DisallowMultipleComponent]
@@ -52,16 +27,7 @@ namespace HornetCloakColor.Client
     {
         public static CloakSceneScanner? Instance { get; private set; }
 
-        /// <summary>Slow backstop rescan interval (active-only); scene changes run a full scan immediately.</summary>
-        private const float RescanIntervalSec = 10.0f;
-
-        /// <summary>
-        /// Per-frame budget for the discovery walk. The coroutine yields (defers to the next frame)
-        /// once it's spent this much wall time on filtering sprites. Keeps post-scene-change and
-        /// periodic-rescan spikes bounded — at the cost of a few frames of latency before
-        /// newly-loaded masked sprites get tinted.
-        /// </summary>
-        private const double RebuildBudgetMs = 1.5;
+        private const double SceneScanBudgetMs = 1.5;
 
         private CloakColor _color = CloakColor.Default;
         private readonly CloakMaterialPool<Material> _materialPool = new();
@@ -69,15 +35,12 @@ namespace HornetCloakColor.Client
         private readonly HashSet<int> _loggedTextureIds = new();
         private readonly HashSet<int> _loggedRendererIds = new();
 
-        /// <summary>Renderers we've matched as scanner-tinted; walked every frame (cheap, memoized).</summary>
         private readonly List<MeshRenderer> _eligibleCache = new();
         private readonly Dictionary<MeshRenderer, tk2dBaseSprite> _eligibleSprite = new();
         private readonly HashSet<MeshRenderer> _eligibleSet = new();
 
-        private bool _eligibleCacheDirty = true;
-        private bool _includeInactiveOnNextScan = true;
-        private float _nextRescanTime;
-        private Coroutine? _rebuildCo;
+        private bool _pendingSceneScan = true;
+        private Coroutine? _scanCo;
 
         public static void EnsureCreated()
         {
@@ -87,10 +50,6 @@ namespace HornetCloakColor.Client
             Instance = go.AddComponent<CloakSceneScanner>();
         }
 
-        /// <summary>
-        /// Drops any eligible orphan entries under <paramref name="heroRoot"/> so
-        /// <see cref="CloakRecolor"/> is the sole owner after <see cref="CloakRecolor.Configure"/>.
-        /// </summary>
         internal static void ReleaseEligibleUnderTransform(Transform? heroRoot)
         {
             if (Instance == null || heroRoot == null) return;
@@ -101,21 +60,19 @@ namespace HornetCloakColor.Client
         {
             EnsureCreated();
             Instance!._color = color;
-            // Per-renderer memo keys on Color; clearing isn't required (entries naturally
-            // mismatch and re-apply), but a forced invalidation guarantees the next frame's
-            // walk pushes the new tint immediately even if some renderer happens to land on
-            // an instance ID we'd never seen.
             CloakMaterialApplier.InvalidateAll();
         }
 
         private void OnEnable()
         {
             SceneManager.activeSceneChanged += OnActiveSceneChanged;
+            SceneManager.sceneUnloaded += OnSceneUnloaded;
         }
 
         private void OnDisable()
         {
             SceneManager.activeSceneChanged -= OnActiveSceneChanged;
+            SceneManager.sceneUnloaded -= OnSceneUnloaded;
         }
 
         private void OnDestroy()
@@ -123,25 +80,23 @@ namespace HornetCloakColor.Client
             _materialPool.DestroyAll(CloakMaterialApplier.DestroyMaterial, CloakMaterialApplier.IsMaterialAlive);
         }
 
+        private void OnSceneUnloaded(Scene _)
+        {
+            CloakMaskManager.EvictTransientMasks();
+        }
+
         private void OnActiveSceneChanged(Scene from, Scene to)
         {
-            // Material/renderer instances from the previous scene are gone; everything keyed by
-            // them is stale. Mark the cache dirty (will trigger a fresh budgeted rebuild) and
-            // drop applier memo so freshly-loaded scene renderers take the slow path on first sight.
-            _eligibleCacheDirty = true;
-            _includeInactiveOnNextScan = true;
+            _pendingSceneScan = true;
             CloakMaterialApplier.InvalidateAll();
             _materialPool.DestroyAll(CloakMaterialApplier.DestroyMaterial, CloakMaterialApplier.IsMaterialAlive);
 
-            // Cancel any in-flight rebuild from the previous scene; its results would be stale.
-            // The next LateUpdate restarts the coroutine against the new scene.
-            if (_rebuildCo != null)
+            if (_scanCo != null)
             {
-                StopCoroutine(_rebuildCo);
-                _rebuildCo = null;
+                StopCoroutine(_scanCo);
+                _scanCo = null;
             }
 
-            // Drop the (now-invalid) eligible cache so we don't keep applying to dead renderers.
             _eligibleCache.Clear();
             _eligibleSet.Clear();
             _eligibleSprite.Clear();
@@ -152,14 +107,10 @@ namespace HornetCloakColor.Client
         {
             _materialPool.PruneDead(CloakMaterialApplier.IsMaterialAlive, CloakMaterialApplier.DestroyMaterial);
 
-            var now = Time.realtimeSinceStartup;
-            if (_rebuildCo == null && (_eligibleCacheDirty || now >= _nextRescanTime))
+            if (_pendingSceneScan && _scanCo == null)
             {
-                var includeInactive = _includeInactiveOnNextScan;
-                _eligibleCacheDirty = false;
-                _includeInactiveOnNextScan = false;
-                _nextRescanTime = now + RescanIntervalSec;
-                _rebuildCo = StartCoroutine(RebuildEligibleCacheCo(includeInactive));
+                _pendingSceneScan = false;
+                _scanCo = StartCoroutine(OneShotSceneScanCo());
             }
 
             ApplyEligibleCache();
@@ -187,35 +138,18 @@ namespace HornetCloakColor.Client
         }
 
         /// <summary>
-        /// Called from <see cref="CloakSpawnHookHarmonyPatcher"/> on every <c>tk2dSprite.Awake</c>.
-        /// Same-frame eligibility check + immediate apply, so a transient spawn (e.g.
-        /// <c>Knight Spike Death(Clone)</c>) is tinted on its first rendered frame instead of
-        /// waiting up to <see cref="RescanIntervalSec"/> seconds for the next backstop scan.
+        /// Called from <see cref="CloakTk2dHarmonyPatcher"/> on sprite spawn or material/color updates.
+        /// Enrolls eligible orphan sprites immediately and applies tint on the same frame.
         /// </summary>
-        internal static void OnSpriteSpawned(tk2dSprite sprite)
-        {
-            if (Instance == null || sprite == null) return;
-            Instance.TryEnrollEligible(sprite, source: "Spawn");
-        }
-
-        /// <summary>
-        /// Harmony postfix after tk2d updates materials — refreshes orphan sprites that already
-        /// passed eligibility or tries enrollment once <see cref="MeshRenderer.sharedMaterial"/> is valid.
-        /// </summary>
-        internal static void OnTk2dPipelineComplete(tk2dBaseSprite sprite)
+        internal static void OnTk2dSpriteUpdated(tk2dBaseSprite sprite)
         {
             if (Instance == null || sprite == null)
                 return;
 
             var tr = sprite.transform;
-
-            // Hero hierarchy uses CloakRecolor exclusively (handled first in Harmony postfix).
-            if (CloakRecolor.TryFindEnclosing(tr) != null || IsUnderLocalHero(tr))
-                return;
-
-            // Remote SSMP bodies: Awake runs before CloakRecolor is attached — do not enroll as orphans or we
-            // stomp their tint every frame with this scanner's _color (local player's scene tint).
-            if (IsUnderSsmpPlayerContainer(tr))
+            if (CloakRecolor.TryFindEnclosing(tr) != null
+                || IsUnderLocalHero(tr)
+                || IsUnderSsmpPlayerContainer(tr))
                 return;
 
             var renderer = sprite.GetComponent<MeshRenderer>();
@@ -235,7 +169,6 @@ namespace HornetCloakColor.Client
                 return;
             }
 
-            // Fast-path skip for sprites whose atlas binding is already proven to have no mask on disk.
             var shared = renderer.sharedMaterial;
             if (shared != null && shared.HasProperty(CloakShaderManager.MainTexId))
             {
@@ -248,15 +181,9 @@ namespace HornetCloakColor.Client
                 }
             }
 
-            Instance.TryEnrollEligible(sprite, source: "Tk2dPipeline");
+            Instance.TryEnrollEligible(sprite, source: "Tk2dHook");
         }
 
-        /// <summary>
-        /// Whether this sprite may be enrolled in the scene scanner (orphan path). Returns
-        /// <paramref name="wouldLogMissingMask"/> <c>true</c> only when we actually consulted disk/cache
-        /// and found no mask — not when we skip because <see cref="CloakRecolor"/> or SSMP owns the
-        /// hierarchy (those cases must stay silent so logs are not misread as “PNG missing”).
-        /// </summary>
         private static bool TryEvaluateScannerEligibility(
             MeshRenderer renderer,
             tk2dBaseSprite sprite,
@@ -267,22 +194,13 @@ namespace HornetCloakColor.Client
             if (renderer == null || sprite == null) return false;
 
             var shared = renderer.sharedMaterial;
-            if (shared == null) return false;
-            // _MainTex must exist; touching mat.mainTexture on a custom shader without it
-            // (e.g. Heat Effect) would log a Unity error.
-            if (!shared.HasProperty(CloakShaderManager.MainTexId)) return false;
+            if (shared == null || !shared.HasProperty(CloakShaderManager.MainTexId)) return false;
 
             var tex = shared.mainTexture;
             if (tex == null) return false;
 
-            // SSMP pooled multiplayer bodies (prefix matches SSMP.Game.Client.PlayerManager).
             if (IsUnderSsmpPlayerContainer(renderer.transform)) return false;
-
-            // Local hero: CloakRecolor attaches after many child tk2d Awakes; do not claim these as orphans.
             if (IsUnderLocalHero(renderer.transform)) return false;
-
-            // Renderers under a CloakRecolor are owned by the per-player path. Compass icons are
-            // tinted by the map-mask code; both paths would otherwise stomp on each other.
             if (renderer.GetComponentInParent<CloakRecolor>() != null) return false;
             if (IsCompassIcon(renderer.transform)) return false;
 
@@ -294,16 +212,10 @@ namespace HornetCloakColor.Client
             return false;
         }
 
-        /// <summary>
-        /// Add the renderer to the eligible cache and apply tint immediately. No-op if the
-        /// renderer is already tracked or doesn't qualify. Diagnostic logging is gated by
-        /// <c>debugLogging</c> and deduplicated per-texture / per-renderer.
-        /// </summary>
         private void TryEnrollEligible(tk2dBaseSprite sprite, string source)
         {
             var renderer = sprite.GetComponent<MeshRenderer>();
-            if (renderer == null) return;
-            if (_eligibleSet.Contains(renderer)) return;
+            if (renderer == null || _eligibleSet.Contains(renderer)) return;
 
             if (!TryEvaluateScannerEligibility(renderer, sprite, out var wouldLogMissingMask))
             {
@@ -326,8 +238,6 @@ namespace HornetCloakColor.Client
                          $"(tex={texName}, collection='{collectionName}', id={texId})");
             }
 
-            // Apply now so the sprite is tinted on its first rendered frame (or, for the
-            // periodic scan, on the same frame we discovered it).
             CloakMaterialApplier.Apply(
                 renderer,
                 sprite,
@@ -336,19 +246,14 @@ namespace HornetCloakColor.Client
                 _materialPool);
         }
 
-        /// <summary>
-        /// Logs <c>[Scanner] Ignored texture (no CloakMasks PNG): ...</c> at most once per
-        /// unique atlas for sprites the scanner <i>would</i> tint if a mask existed — i.e. not hero /
-        /// SSMP-owned renderers (those use <see cref="CloakRecolor"/>). Gated by <c>debugLogging</c>.
-        /// </summary>
         private void MaybeLogIgnoredTexture(MeshRenderer renderer, tk2dBaseSprite sprite)
         {
             if (!CloakPaletteConfig.DebugLogging) return;
             var shared = renderer.sharedMaterial;
             if (shared == null || !shared.HasProperty(CloakShaderManager.MainTexId)) return;
             var tex = shared.mainTexture;
-            if (tex == null) return;
-            if (!_loggedTextureIds.Add(tex.GetInstanceID())) return;
+            if (tex == null || !_loggedTextureIds.Add(tex.GetInstanceID())) return;
+
             var collectionName = sprite.Collection != null ? (sprite.Collection.name ?? string.Empty) : string.Empty;
             Log.Info($"[Scanner] Ignored texture (no CloakMasks PNG): {tex.name} " +
                      $"(id={tex.GetInstanceID()}) on '{FormatTransformPath(renderer.transform)}' " +
@@ -356,33 +261,25 @@ namespace HornetCloakColor.Client
         }
 
         /// <summary>
-        /// Budget-sliced backstop scan. Catches sprites the spawn hook missed (e.g. material
-        /// assigned after Awake) and any sprites that existed before the patcher was applied.
-        ///
-        /// Purely additive: the cache only grows here. The memoized <see cref="CloakMaterialApplier.Apply"/>
-        /// already handles "renderer is no longer eligible" gracefully by storing
-        /// <c>NoMaskRestored</c> state when its mask lookup fails on the slow path. Removal
-        /// happens via destroyed-null detection in <see cref="ApplyEligibleCache"/> and via
-        /// <see cref="OnActiveSceneChanged"/>'s scene-wide cache reset.
+        /// One-shot budget-sliced scan run once per scene load to enroll pre-placed inactive
+        /// <see cref="SpriteRenderer"/>s (e.g. diving-bell grab) and any tk2d sprites already alive
+        /// before hooks ran. Runtime spawns and material swaps are handled directly by Harmony hooks.
         /// </summary>
-        private IEnumerator RebuildEligibleCacheCo(bool includeInactive)
+        private IEnumerator OneShotSceneScanCo()
         {
             var sw = Stopwatch.StartNew();
 
-            // SpriteRenderer masks are rare and often appear as pre-existing scene objects
-            // (e.g. diving-bell bench-grab). Scan inactive SpriteRenderers only on scene load;
-            // periodic backstop scans stay active-only so pooled/UI objects don't hitch every cycle.
             var spriteRenderers = FindObjectsByType<SpriteRenderer>(
-                includeInactive ? FindObjectsInactive.Include : FindObjectsInactive.Exclude,
+                FindObjectsInactive.Include,
                 FindObjectsSortMode.None);
             if (spriteRenderers != null)
             {
-                foreach (var spriteRenderer in spriteRenderers)
+                foreach (var sr in spriteRenderers)
                 {
-                    if (spriteRenderer != null)
-                        CloakSpriteRendererTint.Watch(spriteRenderer);
+                    if (sr != null)
+                        CloakSpriteRendererTint.Watch(sr);
 
-                    if (sw.Elapsed.TotalMilliseconds > RebuildBudgetMs)
+                    if (sw.Elapsed.TotalMilliseconds > SceneScanBudgetMs)
                     {
                         yield return null;
                         sw.Restart();
@@ -390,8 +287,6 @@ namespace HornetCloakColor.Client
                 }
             }
 
-            // Defer the heavier tk2d pass by one frame if the SpriteRenderer pass did not
-            // already yield, so we avoid piling all discovery work onto scene-load frames.
             yield return null;
 
             var sprites = FindObjectsByType<tk2dSprite>(FindObjectsSortMode.None);
@@ -399,11 +294,10 @@ namespace HornetCloakColor.Client
             {
                 foreach (var sprite in sprites)
                 {
-                    // TryEnrollEligible is a no-op for already-tracked / ineligible renderers,
-                    // so calling it unconditionally keeps this loop short and self-contained.
-                    if (sprite != null) TryEnrollEligible(sprite, source: "Rescan");
+                    if (sprite != null)
+                        TryEnrollEligible(sprite, source: "SceneLoad");
 
-                    if (sw.Elapsed.TotalMilliseconds > RebuildBudgetMs)
+                    if (sw.Elapsed.TotalMilliseconds > SceneScanBudgetMs)
                     {
                         yield return null;
                         sw.Restart();
@@ -411,21 +305,16 @@ namespace HornetCloakColor.Client
                 }
             }
 
-            _rebuildCo = null;
+            _scanCo = null;
         }
 
-        /// <summary>Per-frame: walk the cached eligible list and call the memoized applier.</summary>
         private void ApplyEligibleCache()
         {
-            for (int i = _eligibleCache.Count - 1; i >= 0; i--)
+            for (var i = _eligibleCache.Count - 1; i >= 0; i--)
             {
                 var renderer = _eligibleCache[i];
                 if (renderer == null)
                 {
-                    // Destroyed mid-frame; drop it from every cache so transient effects
-                    // (spike-death, item-get pose, etc.) don't accumulate stale entries.
-                    // Unity-destroyed objects compare equal to null but the C# reference is
-                    // still the original wrapper, so HashSet/Dictionary will find and remove it.
                     _eligibleCache.RemoveAt(i);
                     _eligibleSet.Remove(renderer!);
                     _eligibleSprite.Remove(renderer!);
@@ -442,11 +331,8 @@ namespace HornetCloakColor.Client
             }
         }
 
-        private static bool IsCompassIcon(Transform t)
-        {
-            if (t == null) return false;
-            return t.name.StartsWith("Compass Icon", StringComparison.Ordinal);
-        }
+        private static bool IsCompassIcon(Transform t) =>
+            t != null && t.name.StartsWith("Compass Icon", StringComparison.Ordinal);
 
         private static bool IsTransformUnderAncestor(Transform t, Transform ancestor)
         {
@@ -461,15 +347,10 @@ namespace HornetCloakColor.Client
 
         private static bool IsUnderLocalHero(Transform t)
         {
-            var hero = HeroController.instance;
-            if (hero == null) return false;
-            return IsTransformUnderAncestor(t, hero.transform);
+            var hero = HeroController.SilentInstance;
+            return hero != null && IsTransformUnderAncestor(t, hero.transform);
         }
 
-        /// <summary>
-        /// True when <paramref name="t"/> is under an SSMP player container (remote/pooled MP Hornet bodies).
-        /// CloakRecolor is attached after spawn completes; until then the scanner must not claim these meshes.
-        /// </summary>
         private static bool IsUnderSsmpPlayerContainer(Transform t)
         {
             for (var p = t; p != null; p = p.parent)
@@ -481,7 +362,6 @@ namespace HornetCloakColor.Client
             return false;
         }
 
-        /// <summary>Hierarchy path like <c>Root/Child/Leaf</c> for logging.</summary>
         internal static string FormatTransformPath(Transform? t)
         {
             if (t == null) return "(null)";

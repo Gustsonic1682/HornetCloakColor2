@@ -95,18 +95,6 @@ namespace HornetCloakColor.Client
                 _textureSaturationBoostOverride);
         }
 
-        /// <summary>
-        /// Call after tk2d rebuilds child sprites/materials (spike damage, hurt states, etc.) so we
-        /// rediscover <see cref="MeshRenderer"/>s and re-run mask resolution instead of waiting for
-        /// the periodic mesh rescan interval.
-        /// </summary>
-        internal static void NotifyHeroPossibleSpriteRebuild(HeroController? hero)
-        {
-            if (hero == null) return;
-            var recolor = hero.GetComponent<CloakRecolor>();
-            recolor?.ForceHierarchyRefresh();
-        }
-
         private void OnEnable()
         {
             _meshCacheInvalid = true;

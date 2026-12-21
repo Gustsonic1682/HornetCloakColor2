@@ -45,11 +45,7 @@ namespace HornetCloakColor
             CloakColorApplier.SetLocalSceneColor(ColorConfig.EffectiveColor);
 
             MapMaskHarmonyPatcher.Apply();
-
-            CloakSpawnHookHarmonyPatcher.Apply();
             CloakTk2dHarmonyPatcher.Apply();
-            CloakMeshRendererEnableHarmonyPatcher.Apply();
-            CloakHeroDamageHarmonyPatcher.Apply();
 
             // Soft-load SSMP integration only when SSMP is actually installed.
             // Because SSMP is a SoftDependency, BepInEx guarantees SSMP has loaded before Awake() if present.

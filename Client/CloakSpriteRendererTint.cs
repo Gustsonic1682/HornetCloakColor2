@@ -29,6 +29,11 @@ namespace HornetCloakColor.Client
         internal static void SetColor(CloakColor color)
         {
             _color = color;
+            InvalidateAll();
+        }
+
+        internal static void InvalidateAll()
+        {
             foreach (var inst in Instances)
             {
                 if (inst != null) inst.ForceApply();
@@ -75,18 +80,8 @@ namespace HornetCloakColor.Client
         /// mask PNGs shipped under <c>CloakMasks/Texture2D/</c> (frame digits stripped), so newly
         /// authored families (e.g. <c>witch_down_slash_follow_up</c>) are watched without code changes.
         /// </summary>
-        private static bool ContainsKnownTexture2DMaskStem(string? value)
-        {
-            if (string.IsNullOrEmpty(value)) return false;
-
-            foreach (var prefix in CloakMaskManager.GetTexture2DMaskFamilyPrefixes())
-            {
-                if (value.IndexOf(prefix, StringComparison.OrdinalIgnoreCase) >= 0)
-                    return true;
-            }
-
-            return false;
-        }
+        private static bool ContainsKnownTexture2DMaskStem(string? value) =>
+            CloakMaskManager.MatchesTexture2DFamily(value);
 
         private void Awake()
         {

@@ -295,5 +295,37 @@ namespace HornetCloakColor.Tests
             Assert.DoesNotContain("#", HexColorModMenuElement.ModMenuHexDescription);
             Assert.DoesNotContain("r,g,b", HexColorModMenuElement.ModMenuHexDescription);
         }
+
+        private abstract class FakeTk2dBaseSprite
+        {
+            protected abstract void UpdateMaterial();
+            protected virtual void UpdateColors() { }
+            private void Awake() { }
+        }
+
+        private class FakeTk2dSprite : FakeTk2dBaseSprite
+        {
+            protected override void UpdateMaterial() { }
+        }
+
+        private class FakeTk2dClippedSprite : FakeTk2dBaseSprite
+        {
+            protected override void UpdateMaterial() { }
+        }
+
+        [Fact]
+        public void Tk2dPatcher_DiscoversConcreteUpdateMaterialAndAwakeTargets()
+        {
+            var targets = CloakTk2dHarmonyPatcher.DiscoverTargetMethods(
+                typeof(FakeTk2dBaseSprite),
+                typeof(FakeTk2dSprite),
+                namePrefix: "FakeTk2d");
+
+            Assert.Contains(targets, m => m.DeclaringType == typeof(FakeTk2dSprite) && m.Name == "UpdateMaterial");
+            Assert.Contains(targets, m => m.DeclaringType == typeof(FakeTk2dClippedSprite) && m.Name == "UpdateMaterial");
+            Assert.Contains(targets, m => m.DeclaringType == typeof(FakeTk2dBaseSprite) && m.Name == "UpdateColors");
+            Assert.Contains(targets, m => m.DeclaringType == typeof(FakeTk2dBaseSprite) && m.Name == "Awake");
+            Assert.DoesNotContain(targets, m => m.IsAbstract);
+        }
     }
 }

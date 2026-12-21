@@ -9,244 +9,169 @@ using UnityEngine;
 namespace HornetCloakColor.Client
 {
     /// <summary>
-    /// Runs cloak apply immediately after tk2d finishes pipeline work on a sprite (geometry/material).
-    /// Hooks declared <c>UpdateColors</c>, <c>SetColors</c>, and <c>UpdateVertices</c> on
-    /// <see cref="tk2dBaseSprite"/> and concrete <c>tk2d*</c> subclasses, plus <c>OnEnable</c>/<c>Start</c> on
-    /// <see cref="tk2dAnimatedSprite"/> and <c>tk2dSpriteAnimator</c> (verified present in silksong1.0.30000).
-    ///
-    /// <para>
-    /// <c>Awake</c> is omitted here — <see cref="CloakSpawnHookHarmonyPatcher"/> already postfixes <c>Awake</c> for
-    /// spawn-time scanner enrollment.
-    /// </para>
+    /// Unified, event-driven Harmony patcher for sprite material/spawn updates.
+    /// Hooks:
+    /// <list type="bullet">
+    ///   <item>Concrete <c>UpdateMaterial()</c> on <c>tk2dSprite</c>, <c>tk2dClippedSprite</c>,
+    ///         <c>tk2dSlicedSprite</c>, and <c>tk2dTiledSprite</c> — fires the exact moment tk2d swaps a material.</item>
+    ///   <item><c>tk2dSprite.Awake</c> — same-frame tint for transient effects (e.g. spike death clones).</item>
+    ///   <item><c>UpdateColors</c> / <c>SetColors</c> on <c>tk2dBaseSprite</c> and concrete subclasses.</item>
+    ///   <item><c>SpriteRenderer.sprite</c> setter via <see cref="CloakSpriteRendererTintPatcher"/>.</item>
+    /// </list>
+    /// Replaces v1's global <c>GameObject.SetActive</c>, <c>Renderer.enabled</c>, and 5 hero-damage hooks.
     /// </summary>
     internal static class CloakTk2dHarmonyPatcher
     {
-        private const string HarmonyId = "hornet.cloak.color.tk2d-post";
+        private const string HarmonyId = "hornet.cloak.color.tk2d";
         private static bool _applied;
 
-        /// <summary>Methods declared on tk2d types that drive color/vertex updates (order irrelevant).</summary>
-        /// <remarks>
-        /// Verified absent in silksong1.0.30000: LateUpdate, Update, FixedUpdate, BuildMesh, UpdateMesh,
-        /// SwitchClip on tk2d pipeline types; OnEnable/Start on tk2dBaseSprite/tk2dSprite (not declared there).
-        /// </remarks>
-        private static readonly string[] Tk2dDeclaredPipelineNames =
+        private static readonly string[] TargetMethods =
         {
+            "UpdateMaterial",
             "UpdateColors",
             "SetColors",
-            "UpdateVertices",
-        };
-
-        /// <summary>Lifecycle hooks declared only on animated tk2d types in this build.</summary>
-        private static readonly string[] Tk2dAnimatedLifecycleNames =
-        {
-            "OnEnable",
-            "Start",
         };
 
         internal static void Apply()
         {
             if (_applied) return;
+            _applied = true;
 
             var harmony = new Harmony(HarmonyId);
             var postfix = new HarmonyMethod(
                 AccessTools.Method(typeof(CloakTk2dHarmonyPatcher), nameof(Tk2dSprite_Postfix)));
 
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var patched = 0;
             var patchedLabels = new List<string>();
+            foreach (var method in DiscoverTargetMethods())
+                TryPatch(harmony, method, postfix, patchedLabels);
 
-            foreach (var type in EnumerateTk2dSpritePipelineTypes())
-            {
-                foreach (var methodName in Tk2dDeclaredPipelineNames)
-                {
-                    foreach (var method in EnumerateDeclaredPipelineMethods(type, methodName))
-                        TryPatchPipelineMethod(harmony, postfix, method, seen, patchedLabels, ref patched);
-                }
-            }
+            // Standalone Texture2D SpriteRenderer hook
+            CloakSpriteRendererTintPatcher.Apply(harmony);
 
-            foreach (var type in new[] { typeof(tk2dAnimatedSprite), typeof(tk2dSpriteAnimator) })
-            {
-                foreach (var methodName in Tk2dAnimatedLifecycleNames)
-                {
-                    foreach (var method in EnumerateDeclaredPipelineMethods(type, methodName))
-                        TryPatchPipelineMethod(harmony, postfix, method, seen, patchedLabels, ref patched);
-                }
-            }
-
-            foreach (var method in EnumerateAnimatedSpriteDeclaredMeshCandidates())
-                TryPatchPipelineMethod(harmony, postfix, method, seen, patchedLabels, ref patched);
-
-            _applied = true;
-
-            if (patched > 0)
+            if (patchedLabels.Count > 0)
             {
                 Log.Info(
-                    $"HornetCloakColor: hooked {patched} tk2d pipeline method(s) for post-tk2d cloak apply: " +
+                    $"HornetCloakColor: hooked {patchedLabels.Count} tk2d method(s): " +
                     string.Join(", ", patchedLabels));
             }
-
-            if (patched == 0)
+            else
             {
-                Log.Warn(
-                    "HornetCloakColor: no tk2d pipeline methods were patched — cloak tint may lag " +
-                    "until CloakRecolor mesh rescans or hero damage refresh. Report Silksong tk2d API changes to the mod author.");
+                Log.Warn("HornetCloakColor: no tk2d methods were patched — falling back to LateUpdate/pre-render safety pass.");
             }
         }
 
-        /// <summary>
-        /// Includes subclasses (animated/clipped/etc.) where <c>BuildMesh</c> overrides actually live in this build.
-        /// </summary>
-        private static IEnumerable<Type> EnumerateTk2dSpritePipelineTypes()
-        {
-            var root = typeof(tk2dBaseSprite);
-            yield return root;
-            yield return typeof(tk2dSprite);
+        internal static List<MethodInfo> DiscoverTargetMethods() =>
+            DiscoverTargetMethods(typeof(tk2dBaseSprite), typeof(tk2dSprite), namePrefix: "tk2d");
 
-            Assembly asm;
+        internal static List<MethodInfo> DiscoverTargetMethods(Type baseSpriteType, Type spriteType, string namePrefix)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var result = new List<MethodInfo>();
+
+            void AddIfEligible(MethodInfo? method)
+            {
+                if (method == null || method.IsAbstract || (method.Attributes & MethodAttributes.PinvokeImpl) != 0)
+                    return;
+
+                try
+                {
+                    if (method.GetMethodBody() == null)
+                        return;
+                }
+                catch
+                {
+                    return;
+                }
+
+                var key = $"{method.MetadataToken:X8}:{method.DeclaringType!.AssemblyQualifiedName}";
+                if (seen.Add(key))
+                    result.Add(method);
+            }
+
+            AddIfEligible(AccessTools.Method(spriteType, "Awake"));
+
+            foreach (var type in EnumerateSpriteTypes(baseSpriteType, spriteType, namePrefix))
+            {
+                foreach (var methodName in TargetMethods)
+                {
+                    foreach (var method in type.GetMethods(
+                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                    {
+                        if (method.Name == methodName)
+                            AddIfEligible(method);
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        private static IEnumerable<Type> EnumerateSpriteTypes(Type root, Type primarySprite, string namePrefix)
+        {
+            yield return root;
+            if (primarySprite != root)
+                yield return primarySprite;
+
+            Type[] types;
             try
             {
-                asm = root.Assembly;
+                types = root.Assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException e)
+            {
+                types = e.Types.Where(t => t != null).Cast<Type>().ToArray();
             }
             catch
             {
                 yield break;
             }
 
-            Type[] types;
-            try
-            {
-                types = asm.GetTypes();
-            }
-            catch (ReflectionTypeLoadException e)
-            {
-                types = e.Types.Where(t => t != null).Cast<Type>().ToArray();
-            }
-
             foreach (var t in types)
             {
                 if (t.IsAbstract || !t.IsClass || !root.IsAssignableFrom(t))
                     continue;
-
-                if (!t.Name.StartsWith("tk2d", StringComparison.Ordinal))
+                if (!t.Name.StartsWith(namePrefix, StringComparison.Ordinal))
                     continue;
-
-                if (t == root || t == typeof(tk2dSprite))
+                if (t == root || t == primarySprite)
                     continue;
-
                 yield return t;
             }
         }
 
-        private static IEnumerable<MethodInfo> EnumerateDeclaredPipelineMethods(Type type, string name)
-        {
-            foreach (var m in type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-            {
-                if (m.Name == name)
-                    yield return m;
-            }
-        }
-
-        /// <summary>
-        /// Silksong-specific helpers on <see cref="tk2dAnimatedSprite"/> that do not match our fixed name list.
-        /// </summary>
-        private static IEnumerable<MethodInfo> EnumerateAnimatedSpriteDeclaredMeshCandidates()
-        {
-            var animated = typeof(tk2dAnimatedSprite);
-            foreach (var m in animated.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-            {
-                if (m.IsSpecialName)
-                    continue;
-
-                var n = m.Name;
-                if (n.Contains("Mesh", StringComparison.Ordinal))
-                    yield return m;
-
-                if (n.Contains("Build", StringComparison.Ordinal) && !n.Contains("Rebuild", StringComparison.Ordinal))
-                    yield return m;
-            }
-        }
-
-        private static void TryPatchPipelineMethod(
+        private static void TryPatch(
             Harmony harmony,
-            HarmonyMethod postfix,
             MethodInfo method,
-            HashSet<string> seen,
-            List<string> patchedLabels,
-            ref int patched)
+            HarmonyMethod postfix,
+            List<string> patchedLabels)
         {
-            if (!CanHarmonyDetour(method))
-                return;
-
-            var key = $"{method.MetadataToken:X8}:{method.DeclaringType!.AssemblyQualifiedName}";
-            if (!seen.Add(key))
-                return;
-
-            var label = $"{method.DeclaringType!.Name}.{FormatMethodSignature(method)}";
+            var ps = method.GetParameters();
+            var sig = ps.Length == 0
+                ? method.Name
+                : $"{method.Name}({string.Join(",", ps.Select(p => p.ParameterType.Name))})";
+            var label = $"{method.DeclaringType!.Name}.{sig}";
 
             try
             {
                 harmony.Patch(method, postfix: postfix);
-                patched++;
                 patchedLabels.Add(label);
             }
             catch (Exception ex)
             {
-                Log.Warn(
-                    $"HornetCloakColor: skipped {label} — Harmony cannot detour it ({ex.GetType().Name}: {ex.Message}).");
+                Log.Warn($"CloakTk2dHarmonyPatcher: skipped {label} ({ex.GetType().Name}: {ex.Message}).");
             }
         }
 
-        private static string FormatMethodSignature(MethodInfo m)
+        private static void Tk2dSprite_Postfix(tk2dBaseSprite __instance)
         {
-            var ps = m.GetParameters();
-            if (ps.Length == 0)
-                return m.Name;
-
-            return $"{m.Name}({string.Join(",", ps.Select(p => p.ParameterType.Name))})";
-        }
-
-        /// <summary>
-        /// Harmony/MonoMod requires a real IL body; some declared tk2d methods are extern or otherwise unstoppable.
-        /// </summary>
-        private static bool CanHarmonyDetour(MethodBase method)
-        {
-            if (method.IsAbstract)
-                return false;
-
-            // P/Invoke and certain runtime forwards report no body to the runtime.
-            if ((method.Attributes & MethodAttributes.PinvokeImpl) != 0)
-                return false;
-
-            if (method is not MethodInfo mi)
-                return false;
-
-            try
-            {
-                return mi.GetMethodBody() != null;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private static void Tk2dSprite_Postfix(MonoBehaviour __instance)
-        {
-            // Patches are attached to tk2dBaseSprite / tk2dSprite subtypes as well as tk2dSpriteAnimator
-            // lifecycle methods (OnEnable / Start). For animator instances, resolve the sibling sprite.
-            tk2dBaseSprite? sprite = __instance as tk2dBaseSprite;
-            if (sprite == null && __instance is tk2dSpriteAnimator animator)
-                sprite = animator.GetComponent<tk2dBaseSprite>();
-
-            if (sprite == null)
+            if (__instance == null)
                 return;
 
             HarmonySafe.Run(
-                () => PostTk2dBaseSprite(sprite),
-                $"CloakTk2dHarmonyPatcher: postfix threw on '{sprite?.name ?? "(null)"}'");
+                () => RouteSprite(__instance),
+                $"CloakTk2dHarmonyPatcher: postfix threw on '{__instance.name}'");
         }
 
-        private static void PostTk2dBaseSprite(tk2dBaseSprite sprite)
+        private static void RouteSprite(tk2dBaseSprite sprite)
         {
             var recolor = CloakRecolor.TryFindEnclosing(sprite.transform);
             if (recolor != null)
@@ -255,7 +180,7 @@ namespace HornetCloakColor.Client
                 return;
             }
 
-            CloakSceneScanner.OnTk2dPipelineComplete(sprite);
+            CloakSceneScanner.OnTk2dSpriteUpdated(sprite);
         }
     }
 }
