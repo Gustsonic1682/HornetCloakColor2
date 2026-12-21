@@ -31,7 +31,7 @@ namespace HornetCloakColor.Client
                     new CloakColorPacket
                     {
                         PlayerId = 0,
-                        Color = appearance.Color,
+                        Color = new WireRgb(appearance.Color.R, appearance.Color.G, appearance.Color.B),
                         TextureSaturationCenti = appearance.TextureSaturationCenti,
                     });
             }
@@ -52,7 +52,7 @@ namespace HornetCloakColor.Client
                     new UsernameColorPacket
                     {
                         PlayerId = 0,
-                        Color = color,
+                        Color = new WireRgb(color.R, color.G, color.B),
                         HasCustomUsernameTint = hasCustomUsernameTint,
                     });
             }

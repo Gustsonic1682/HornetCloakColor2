@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <!-- Single source of truth shared by HornetCloakColor, HornetCloakColor.SSMP, manifest.json, and Thunderstore packaging. -->
+    <Version>1.16.1</Version>
+  </PropertyGroup>
+</Project>

@@ -64,6 +64,15 @@ namespace HornetCloakColor.Tests
         }
 
         [Fact]
+        public void MainAndSatelliteAssemblies_ShareSynchronizedVersion()
+        {
+            var mainVer = typeof(HornetCloakColorPlugin).Assembly.GetName().Version;
+            var satVer = typeof(HornetCloakColor.Server.ServerAddon).Assembly.GetName().Version;
+            Assert.NotNull(mainVer);
+            Assert.Equal(mainVer, satVer);
+        }
+
+        [Fact]
         public void ShippedPaletteJson_ParsesWithSafeReleaseDefaults()
         {
             var path = Path.Combine(RepoRoot, "Config", "cloak_palette.json");

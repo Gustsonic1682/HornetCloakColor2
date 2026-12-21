@@ -1,3 +1,4 @@
+using HornetCloakColor.Server;
 using SSMP.Networking.Packet;
 using SSMP.Networking.Packet.Data;
 
@@ -28,11 +29,9 @@ namespace HornetCloakColor.Shared
     }
 
     /// <summary>
-    /// Packet carrying cloak color and texture saturation for a given player (see mod menu
-    /// “texture saturation” / <c>_TargetSat</c> scaling in the cloak shader).
-    ///
-    /// Client -> Server: the player ID field is ignored; the server infers the sender.
-    /// Server -> Client: the player ID is the owner of the appearance.
+    /// Packet carrying cloak color and texture saturation for a given player.
+    /// Uses dependency-free <see cref="WireRgb"/> so headless <c>SSMPServer</c> can decode/relay
+    /// without <c>HornetCloakColor.dll</c>, BepInEx, or UnityEngine.
     /// </summary>
     internal class CloakColorPacket : IPacketData
     {
@@ -42,11 +41,9 @@ namespace HornetCloakColor.Shared
         public bool DropReliableDataIfNewerExists => false;
 
         public ushort PlayerId;
-        public CloakColor Color;
+        public WireRgb Color;
 
-        /// <summary>
-        /// Texture saturation boost × 100 (0–200, default 100 = 1.0). Matches <see cref="CloakNetAppearance.TextureSaturationCenti"/>.
-        /// </summary>
+        /// <summary>Texture saturation boost x 100 (0-200, default 100 = 1.0).</summary>
         public byte TextureSaturationCenti = 100;
 
         public void WriteData(IPacket packet)
@@ -64,7 +61,7 @@ namespace HornetCloakColor.Shared
             var r = packet.ReadByte();
             var g = packet.ReadByte();
             var b = packet.ReadByte();
-            Color = new CloakColor(r, g, b);
+            Color = new WireRgb(r, g, b);
             TextureSaturationCenti = packet.ReadByte();
         }
     }
@@ -72,8 +69,7 @@ namespace HornetCloakColor.Shared
     /// <summary>
     /// Username tint sync. Client to server: <see cref="PlayerId"/> is ignored (sender is inferred).
     /// <see cref="HasCustomUsernameTint"/> false = stop syncing (Mod Menu Disabled); true = sync
-    /// <see cref="Color"/> including literal white (255,255,255), which is distinct from Disabled
-    /// because that RGB equals <see cref="CloakColor.Default"/>.
+    /// <see cref="Color"/> including literal white (255,255,255).
     /// </summary>
     internal class UsernameColorPacket : IPacketData
     {
@@ -83,7 +79,7 @@ namespace HornetCloakColor.Shared
         public bool DropReliableDataIfNewerExists => false;
 
         public ushort PlayerId;
-        public CloakColor Color;
+        public WireRgb Color;
 
         /// <summary>False: remove this player from the username-tint relay. True: apply <see cref="Color"/>.</summary>
         public bool HasCustomUsernameTint;
@@ -103,7 +99,7 @@ namespace HornetCloakColor.Shared
             var r = packet.ReadByte();
             var g = packet.ReadByte();
             var b = packet.ReadByte();
-            Color = new CloakColor(r, g, b);
+            Color = new WireRgb(r, g, b);
             HasCustomUsernameTint = packet.ReadBool();
         }
     }
@@ -144,19 +140,17 @@ namespace HornetCloakColor.Shared
                 case PacketId.ServerUsernameColorRules:
                     return new ServerUsernameColorRulesPacket();
                 default:
-                    // Do not throw — SSMP invokes this on the network thread; an exception could crash the client.
-                    Log.Warn($"HornetCloakColor: unknown server packet id {(int)id} — using CloakColorPacket fallback.");
+                    // Do not throw — SSMP invokes this on the network thread; an exception could crash the server.
+                    ServerCosmeticsPacketSender.LogWarn($"HornetCloakColor: unknown server packet id {(int)id} — using CloakColorPacket fallback.");
                     return new CloakColorPacket();
             }
         }
     }
 
     /// <summary>
-    /// Instantiator for <b>client</b> addon receivers. The server mirrors
-    /// <c>SSMPEssentials.Server.PacketSender.Broadcast</c> using
+    /// Instantiator for <b>client</b> addon receivers. The server uses
     /// <see cref="SSMP.Api.Server.Networking.IServerAddonNetworkSender{T}.SendCollectionData{T}"/>, which SSMP
-    /// serializes as <see cref="PacketDataCollection{T}"/> (count + instances). Same pattern as
-    /// <c>SSMPEssentials.Server.Packets.Packets.Instantiate</c> for <c>PlayerHealth</c> / <c>Color</c>.
+    /// serializes as <see cref="PacketDataCollection{T}"/> (count + instances).
     /// </summary>
     internal static class ClientAddonReceivePacketFactory
     {
@@ -172,7 +166,7 @@ namespace HornetCloakColor.Shared
                     return new ServerUsernameColorRulesPacket();
                 default:
                     // Do not throw — SSMP invokes this on the network thread; an exception could crash the client.
-                    Log.Warn($"HornetCloakColor: unknown client packet id {(int)id} — using CloakColorPacket collection fallback.");
+                    ServerCosmeticsPacketSender.LogWarn($"HornetCloakColor: unknown client packet id {(int)id} — using CloakColorPacket collection fallback.");
                     return new PacketDataCollection<CloakColorPacket>();
             }
         }

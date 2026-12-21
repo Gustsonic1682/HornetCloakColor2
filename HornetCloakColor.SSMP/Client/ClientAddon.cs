@@ -193,6 +193,15 @@ namespace HornetCloakColor.Client
             _playerUsernameColors.Clear();
             PlayerMapMaskTintRegistry.Clear();
             _serverCustomUsernameOverridesTeam = false;
+
+            // Restore local hero username to vanilla white if still active in the scene.
+            var hero = HeroController.SilentInstance;
+            if (hero != null)
+            {
+                var tmp = UsernameTmpCompat.FindUnderHero(hero.gameObject);
+                if (tmp != null)
+                    UsernameVanillaTintTable.Apply(tmp, 0);
+            }
         }
 
         private void OnServerSettingsChanged(string _)
@@ -236,7 +245,9 @@ namespace HornetCloakColor.Client
 
         private void OnCloakColorUpdate(CloakColorPacket data)
         {
-            var appearance = new CloakNetAppearance(data.Color, data.TextureSaturationCenti);
+            var appearance = new CloakNetAppearance(
+                new CloakColor(data.Color.R, data.Color.G, data.Color.B),
+                data.TextureSaturationCenti);
             _playerCloakAppearances[data.PlayerId] = appearance;
 
             PlayerMapMaskTintRegistry.SetColor(data.PlayerId, appearance.Color);
@@ -275,7 +286,7 @@ namespace HornetCloakColor.Client
             if (!data.HasCustomUsernameTint)
                 _playerUsernameColors.Remove(data.PlayerId);
             else
-                _playerUsernameColors[data.PlayerId] = data.Color;
+                _playerUsernameColors[data.PlayerId] = new CloakColor(data.Color.R, data.Color.G, data.Color.B);
 
             RefreshRemoteUsernameVisual(data.PlayerId);
         }

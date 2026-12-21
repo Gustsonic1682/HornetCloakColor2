@@ -17,7 +17,6 @@
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/</PathMap>
 
     <AssemblyTitle>HornetCloakColor</AssemblyTitle>
-    <Version>1.16.1</Version>
 
     <!-- Must match thunderstore/thunderstore.toml [package].namespace (used for local install folder = r2modman-style Author-Package). -->
     <ThunderstoreNamespace>Michael4d45</ThunderstoreNamespace>
@@ -127,7 +126,7 @@
 
     <!-- Thunderstore: dotnet tcli build reads thunderstore.toml; [[build.copy]] target is the path inside the zip. -->
     <PropertyGroup>
-      <CanPackThunderstore Condition="Exists('$(ThunderstoreDir)/thunderstore.toml') And Exists('$(ThunderstoreDir)/icon.png')">true</CanPackThunderstore>
+      <CanPackThunderstore Condition="'$(SkipThunderstorePack)' != 'true' And Exists('$(ThunderstoreDir)/thunderstore.toml') And Exists('$(ThunderstoreDir)/icon.png')">true</CanPackThunderstore>
     </PropertyGroup>
     <RemoveDir Directories="$(ThunderstoreDir)/temp;$(ThunderstoreDir)/dist" Condition="'$(CanPackThunderstore)' == 'true'" />
     <MakeDir Directories="$(ThunderstoreDir)/temp" Condition="'$(CanPackThunderstore)' == 'true'" />
@@ -135,6 +134,6 @@
     <Copy SourceFiles="@(_CloakMaskShipped)" DestinationFiles="$(ThunderstoreDir)/temp/CloakMasks/%(RecursiveDir)%(Filename)%(Extension)" SkipUnchangedFiles="true" Condition="'$(CanPackThunderstore)' == 'true' And '@(_CloakMaskShipped)' != ''" />
     <Exec Command="dotnet tool restore" Condition="'$(CanPackThunderstore)' == 'true'" />
     <Exec Command="dotnet tcli build --config-path &quot;$(ThunderstoreDir)/thunderstore.toml&quot; --package-name &quot;$(AssemblyTitle)&quot; --package-version $(Version)" StandardOutputImportance="High" StandardErrorImportance="High" Condition="'$(CanPackThunderstore)' == 'true'" />
-    <Message Importance="High" Text="Skipping Thunderstore packaging: drop a 256x256 icon at $(ThunderstoreDir)/icon.png to enable it." Condition="'$(CanPackThunderstore)' != 'true'" />
+    <Message Importance="High" Text="Skipping Thunderstore packaging: drop a 256x256 icon at $(ThunderstoreDir)/icon.png to enable it." Condition="'$(CanPackThunderstore)' != 'true' And '$(SkipThunderstorePack)' != 'true'" />
   </Target>
 </Project>

@@ -19,7 +19,7 @@ namespace HornetCloakColor.Tests
             var sent = new CloakColorPacket
             {
                 PlayerId = 42,
-                Color = new CloakColor(56, 170, 90),
+                Color = new WireRgb(56, 170, 90),
                 TextureSaturationCenti = 135,
             };
 
@@ -43,7 +43,7 @@ namespace HornetCloakColor.Tests
             var sent = new UsernameColorPacket
             {
                 PlayerId = 7,
-                Color = new CloakColor(255, 255, 255),
+                Color = new WireRgb(255, 255, 255),
                 HasCustomUsernameTint = true,
             };
 
@@ -86,13 +86,13 @@ namespace HornetCloakColor.Tests
             collection.DataInstances.Add(new CloakColorPacket
             {
                 PlayerId = 1,
-                Color = new CloakColor(220, 56, 72),
+                Color = new WireRgb(220, 56, 72),
                 TextureSaturationCenti = 100,
             });
             collection.DataInstances.Add(new CloakColorPacket
             {
                 PlayerId = 2,
-                Color = new CloakColor(64, 148, 230),
+                Color = new WireRgb(64, 148, 230),
                 TextureSaturationCenti = 150,
             });
 
@@ -110,7 +110,7 @@ namespace HornetCloakColor.Tests
             var p1 = Assert.IsType<CloakColorPacket>(decoded.DataInstances[0]);
             var p2 = Assert.IsType<CloakColorPacket>(decoded.DataInstances[1]);
             Assert.Equal((ushort)1, p1.PlayerId);
-            Assert.Equal(new CloakColor(220, 56, 72), p1.Color);
+            Assert.Equal(new WireRgb(220, 56, 72), p1.Color);
             Assert.Equal((ushort)2, p2.PlayerId);
             Assert.Equal((byte)150, p2.TextureSaturationCenti);
         }
@@ -131,14 +131,14 @@ namespace HornetCloakColor.Tests
         public void PlayerCosmeticsTracker_TracksAndRemovesPlayers()
         {
             var tracker = new PlayerCosmeticsTracker();
-            var appearance = new CloakNetAppearance(new CloakColor(10, 20, 30), 120);
+            var appearance = new WireCloakAppearance(new WireRgb(10, 20, 30), 120);
             tracker.SetCloak(5, appearance);
-            tracker.SetUsernameTint(5, true, new CloakColor(255, 255, 255));
+            tracker.SetUsernameTint(5, true, new WireRgb(255, 255, 255));
 
             Assert.Equal(appearance, tracker.Cloaks[5]);
-            Assert.Equal(new CloakColor(255, 255, 255), tracker.UsernameTints[5]);
+            Assert.Equal(new WireRgb(255, 255, 255), tracker.UsernameTints[5]);
 
-            tracker.SetUsernameTint(5, false, CloakColor.Default);
+            tracker.SetUsernameTint(5, false, WireRgb.Default);
             Assert.False(tracker.UsernameTints.ContainsKey(5));
 
             tracker.RemovePlayer(5);

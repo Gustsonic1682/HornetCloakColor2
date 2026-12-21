@@ -7,6 +7,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HornetCloakColor", "HornetC
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HornetCloakColor.Tests", "HornetCloakColor.Tests\HornetCloakColor.Tests.csproj", "{9FC33A80-8B25-492A-BF50-1F34C7BEFE89}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HornetCloakColor.SSMP", "HornetCloakColor.SSMP\HornetCloakColor.SSMP.csproj", "{C45542ED-561C-4092-BCF2-4CACD1A1F732}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -41,6 +43,18 @@ Global
 		{9FC33A80-8B25-492A-BF50-1F34C7BEFE89}.Release|x64.Build.0 = Release|Any CPU
 		{9FC33A80-8B25-492A-BF50-1F34C7BEFE89}.Release|x86.ActiveCfg = Release|Any CPU
 		{9FC33A80-8B25-492A-BF50-1F34C7BEFE89}.Release|x86.Build.0 = Release|Any CPU
+		{C45542ED-561C-4092-BCF2-4CACD1A1F732}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C45542ED-561C-4092-BCF2-4CACD1A1F732}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C45542ED-561C-4092-BCF2-4CACD1A1F732}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{C45542ED-561C-4092-BCF2-4CACD1A1F732}.Debug|x64.Build.0 = Debug|Any CPU
+		{C45542ED-561C-4092-BCF2-4CACD1A1F732}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{C45542ED-561C-4092-BCF2-4CACD1A1F732}.Debug|x86.Build.0 = Debug|Any CPU
+		{C45542ED-561C-4092-BCF2-4CACD1A1F732}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C45542ED-561C-4092-BCF2-4CACD1A1F732}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C45542ED-561C-4092-BCF2-4CACD1A1F732}.Release|x64.ActiveCfg = Release|Any CPU
+		{C45542ED-561C-4092-BCF2-4CACD1A1F732}.Release|x64.Build.0 = Release|Any CPU
+		{C45542ED-561C-4092-BCF2-4CACD1A1F732}.Release|x86.ActiveCfg = Release|Any CPU
+		{C45542ED-561C-4092-BCF2-4CACD1A1F732}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

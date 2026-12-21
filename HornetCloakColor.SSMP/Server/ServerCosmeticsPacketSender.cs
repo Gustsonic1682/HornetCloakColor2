@@ -1,25 +1,45 @@
+using System;
 using System.Collections.Generic;
 using HornetCloakColor.Shared;
 using SSMP.Api.Server;
 using SSMP.Api.Server.Networking;
+using SSMP.Logging;
+using SSMP.Networking.Packet;
 
 namespace HornetCloakColor.Server
 {
     /// <summary>
-    /// Central outbound cosmetics traffic (mirrors <c>SSMPEssentials.Server.PacketSender</c>):
-    /// <see cref="SendCollectionData"/> for fan-out and join snapshots; <see cref="SendSingleData"/> for rules.
+    /// Central outbound cosmetics traffic: <see cref="IServerAddonNetworkSender{T}.SendCollectionData"/>
+    /// for fan-out and join snapshots; <see cref="IServerAddonNetworkSender{T}.SendSingleData"/> for rules.
+    /// Every send is guarded per recipient so a single mid-disconnect player cannot abort broadcasts
+    /// to the rest of the lobby.
     /// </summary>
     internal static class ServerCosmeticsPacketSender
     {
         private static IServerAddonNetworkSender<PacketId>? _sender;
+        private static ILogger? _logger;
 
-        internal static void Init(IServerAddonNetworkSender<PacketId> sender) => _sender = sender;
+        internal static void Init(IServerAddonNetworkSender<PacketId> sender, ILogger? logger = null)
+        {
+            _sender = sender;
+            _logger = logger;
+        }
+
+        internal static void LogWarn(string msg)
+        {
+            if (_logger != null)
+                _logger.Warn(msg);
+            else
+                Console.Error.WriteLine($"[Warn : HornetCloakColor] {msg}");
+        }
 
         internal static void SendUsernameRulesTo(ushort recipientId, bool customUsernameColorsOverrideTeamColors)
         {
-            if (_sender == null) return;
+            var sender = _sender;
+            if (sender == null) return;
 
-            _sender.SendSingleData(
+            TrySendSingle(
+                sender,
                 PacketId.ServerUsernameColorRules,
                 new ServerUsernameColorRulesPacket
                 {
@@ -28,19 +48,17 @@ namespace HornetCloakColor.Server
                 recipientId);
         }
 
-        /// <summary>
-        /// Replay every known cloak for players other than <paramref name="recipientId"/> (like
-        /// <c>SSMPEssentials.Server.PacketSender.SendAllPlayerHealth</c>).
-        /// </summary>
         internal static void SendAllOtherPlayersCloaksTo(ushort recipientId, PlayerCosmeticsTracker tracker)
         {
-            if (_sender == null) return;
+            var sender = _sender;
+            if (sender == null) return;
 
             foreach (var kvp in tracker.Cloaks)
             {
                 if (kvp.Key == recipientId) continue;
 
-                _sender.SendCollectionData(
+                TrySendCollection(
+                    sender,
                     PacketId.CloakColorUpdate,
                     new CloakColorPacket
                     {
@@ -54,13 +72,15 @@ namespace HornetCloakColor.Server
 
         internal static void SendAllOtherPlayersUsernameTintsTo(ushort recipientId, PlayerCosmeticsTracker tracker)
         {
-            if (_sender == null) return;
+            var sender = _sender;
+            if (sender == null) return;
 
             foreach (var kvp in tracker.UsernameTints)
             {
                 if (kvp.Key == recipientId) continue;
 
-                _sender.SendCollectionData(
+                TrySendCollection(
+                    sender,
                     PacketId.UsernameColorUpdate,
                     new UsernameColorPacket
                     {
@@ -74,16 +94,18 @@ namespace HornetCloakColor.Server
 
         internal static void BroadcastCloakToOthers(
             ushort senderId,
-            CloakNetAppearance appearance,
+            WireCloakAppearance appearance,
             IReadOnlyCollection<IServerPlayer> players)
         {
-            if (_sender == null) return;
+            var sender = _sender;
+            if (sender == null) return;
 
             foreach (var other in players)
             {
                 if (other.Id == senderId) continue;
 
-                _sender.SendCollectionData(
+                TrySendCollection(
+                    sender,
                     PacketId.CloakColorUpdate,
                     new CloakColorPacket
                     {
@@ -97,17 +119,19 @@ namespace HornetCloakColor.Server
 
         internal static void BroadcastUsernameTintToOthers(
             ushort senderId,
-            CloakColor color,
+            WireRgb color,
             bool hasCustomUsernameTint,
             IReadOnlyCollection<IServerPlayer> players)
         {
-            if (_sender == null) return;
+            var sender = _sender;
+            if (sender == null) return;
 
             foreach (var other in players)
             {
                 if (other.Id == senderId) continue;
 
-                _sender.SendCollectionData(
+                TrySendCollection(
+                    sender,
                     PacketId.UsernameColorUpdate,
                     new UsernameColorPacket
                     {
@@ -116,6 +140,39 @@ namespace HornetCloakColor.Server
                         HasCustomUsernameTint = hasCustomUsernameTint,
                     },
                     other.Id);
+            }
+        }
+
+        private static void TrySendSingle(
+            IServerAddonNetworkSender<PacketId> sender,
+            PacketId packetId,
+            IPacketData data,
+            ushort recipientId)
+        {
+            try
+            {
+                sender.SendSingleData(packetId, data, recipientId);
+            }
+            catch (Exception ex)
+            {
+                LogWarn($"HornetCloakColor: failed to send {packetId} to player {recipientId} ({ex.GetType().Name}: {ex.Message}).");
+            }
+        }
+
+        private static void TrySendCollection<TPacketData>(
+            IServerAddonNetworkSender<PacketId> sender,
+            PacketId packetId,
+            TPacketData data,
+            ushort recipientId)
+            where TPacketData : IPacketData, new()
+        {
+            try
+            {
+                sender.SendCollectionData(packetId, data, recipientId);
+            }
+            catch (Exception ex)
+            {
+                LogWarn($"HornetCloakColor: failed to send {packetId} to player {recipientId} ({ex.GetType().Name}: {ex.Message}).");
             }
         }
     }

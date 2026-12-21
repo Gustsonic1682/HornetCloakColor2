@@ -1,18 +1,22 @@
-using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.Reflection;
 using HornetCloakColor.Shared;
 using SSMP.Api.Server;
-using SSMP.Api.Server.Networking;
+using SSMP.Logging;
 
 namespace HornetCloakColor.Server
 {
     /// <summary>
-    /// SSMP server addon: authoritative cosmetics relay aligned with <c>SSMPEssentials.Server.Server</c>
-    /// (<see cref="IServerManager.PlayerConnectEvent"/> join snapshot + <c>PacketSender</c>-style broadcast).
+    /// SSMP server addon: authoritative cosmetics relay.
+    /// Zero dependency on <c>HornetCloakColor.dll</c>, BepInEx, or UnityEngine so this addon
+    /// loads and runs cleanly both in-game and on a standalone headless <c>SSMPServer</c>.
     /// </summary>
-    internal class ServerAddon : SSMP.Api.Server.ServerAddon
+    public class ServerAddon : SSMP.Api.Server.ServerAddon
     {
+        private static readonly string AddonVersion = ResolveAddonVersion();
+
         protected override string Name => "HornetCloakColor";
-        protected override string Version => HornetCloakColorPlugin.Version;
+        protected override string Version => AddonVersion;
         public override uint ApiVersion => 1;
         public override bool NeedsNetwork => true;
 
@@ -24,7 +28,7 @@ namespace HornetCloakColor.Server
         /// One idempotent replay on first <see cref="IServerManager.PlayerEnterSceneEvent"/> per connection
         /// (covers rare client addon-handshake timing; duplicates are harmless on receivers).
         /// </summary>
-        private readonly HashSet<ushort> _sceneCatchUpSent = new();
+        private readonly ConcurrentDictionary<ushort, byte> _sceneCatchUpSent = new();
 
         private IServerApi? _api;
 
@@ -33,7 +37,7 @@ namespace HornetCloakColor.Server
             _api = serverApi;
 
             var sender = serverApi.NetServer.GetNetworkSender<PacketId>(this);
-            ServerCosmeticsPacketSender.Init(sender);
+            ServerCosmeticsPacketSender.Init(sender, Logger);
 
             var receiver = serverApi.NetServer.GetNetworkReceiver<PacketId>(this, ServerAddonReceivePacketFactory.Instantiate);
             receiver.RegisterPacketHandler<CloakColorPacket>(PacketId.CloakColorUpdate, OnCloakColorUpdate);
@@ -42,20 +46,20 @@ namespace HornetCloakColor.Server
             serverApi.ServerManager.PlayerConnectEvent += OnPlayerConnect;
             serverApi.ServerManager.PlayerEnterSceneEvent += OnPlayerEnterSceneFirstCatchUp;
             serverApi.ServerManager.PlayerDisconnectEvent += OnPlayerDisconnect;
+            serverApi.ServerManager.ServerShutdownEvent += OnServerShutdown;
 
-            Log.Info(
+            Logger.Info(
                 _customUsernameColorsOverrideTeamColors
-                    ? "Server addon initialized (custom username colors may override team colors)."
-                    : "Server addon initialized (team colors take precedence over custom username colors when teams are used).");
+                    ? "HornetCloakColor: Server addon initialized (custom username colors may override team colors)."
+                    : "HornetCloakColor: Server addon initialized (team colors take precedence over custom username colors when teams are used).");
         }
 
-        /// <summary>Primary join path — same role as <c>SSMPEssentials.Server.Server.SendJoinInfo</c>.</summary>
         private void OnPlayerConnect(IServerPlayer player) =>
             PushJoinSnapshotTo(player, "PlayerConnect");
 
         private void OnPlayerEnterSceneFirstCatchUp(IServerPlayer player)
         {
-            if (!_sceneCatchUpSent.Add(player.Id))
+            if (!_sceneCatchUpSent.TryAdd(player.Id, 0))
                 return;
 
             PushJoinSnapshotTo(player, "first scene catch-up");
@@ -67,18 +71,24 @@ namespace HornetCloakColor.Server
             ServerCosmeticsPacketSender.SendAllOtherPlayersCloaksTo(player.Id, _tracker);
             ServerCosmeticsPacketSender.SendAllOtherPlayersUsernameTintsTo(player.Id, _tracker);
 
-            Log.Info($"Cosmetics snapshot ({reason}) → player {player.Id} (rules + others' cloak/username).");
+            Logger.Info($"HornetCloakColor: Cosmetics snapshot ({reason}) -> player {player.Id}.");
         }
 
         private void OnPlayerDisconnect(IServerPlayer player)
         {
             _tracker.RemovePlayer(player.Id);
-            _sceneCatchUpSent.Remove(player.Id);
+            _sceneCatchUpSent.TryRemove(player.Id, out _);
+        }
+
+        private void OnServerShutdown()
+        {
+            _tracker.Clear();
+            _sceneCatchUpSent.Clear();
         }
 
         private void OnCloakColorUpdate(ushort senderId, CloakColorPacket data)
         {
-            var appearance = new CloakNetAppearance(data.Color, data.TextureSaturationCenti);
+            var appearance = new WireCloakAppearance(data.Color, data.TextureSaturationCenti);
             _tracker.SetCloak(senderId, appearance);
 
             if (_api == null) return;
@@ -97,6 +107,20 @@ namespace HornetCloakColor.Server
                 data.Color,
                 data.HasCustomUsernameTint,
                 _api.ServerManager.Players);
+        }
+
+        private static string ResolveAddonVersion()
+        {
+            var asm = typeof(ServerAddon).Assembly;
+            var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(info))
+            {
+                var plus = info.IndexOf('+');
+                return plus > 0 ? info.Substring(0, plus) : info;
+            }
+
+            var v = asm.GetName().Version;
+            return v != null ? $"{v.Major}.{v.Minor}.{v.Build}" : "0.0.0";
         }
     }
 }
