@@ -1,5 +1,5 @@
 using System.Collections.Generic;
-using HornetCloakColor.Client;
+using HornetCloakColor.Protocol;
 using HornetCloakColor.Shared;
 using Xunit;
 
@@ -55,7 +55,6 @@ namespace HornetCloakColor.Tests
                 return new FakeMaterial($"{src.Name} (CloakRecolor)");
             }
 
-            // Simulate 500 animation atlas switches (atlas0 -> atlas1 -> atlas2 -> atlas0 ...)
             FakeMaterial? firstClone0 = null;
             for (var i = 0; i < 500; i++)
             {
@@ -69,7 +68,6 @@ namespace HornetCloakColor.Tests
                 Assert.Same(src, resolvedSrc);
             }
 
-            // Only 3 material clones created across 500 atlas swaps (was 500 leaked clones before!).
             Assert.Equal(3, createdCount);
             Assert.Equal(3, pool.Count);
 
@@ -90,7 +88,6 @@ namespace HornetCloakColor.Tests
             var c1 = pool.GetOrCreateClone(sceneAtlas, 1, s => new FakeMaterial(s.Name + " clone"), m => m.Alive);
             var c2 = pool.GetOrCreateClone(persistentAtlas, 2, s => new FakeMaterial(s.Name + " clone"), m => m.Alive);
 
-            // Simulate scene unload destroying sceneAtlas
             sceneAtlas.Alive = false;
             var destroyed = new List<FakeMaterial>();
             pool.PruneDead(m => m.Alive, m => { m.Alive = false; destroyed.Add(m); });

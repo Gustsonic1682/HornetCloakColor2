@@ -7,8 +7,10 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Threading;
 using System.Threading.Tasks;
-using HornetCloakColor.Server;
+using BepInEx;
 using HornetCloakColor.Shared;
+using HornetCloakColor.SSMP.Client;
+using HornetCloakColor.SSMP.Server;
 using SSMP.Api.Command.Server;
 using SSMP.Api.Eventing;
 using SSMP.Api.Eventing.ServerEvents;
@@ -26,10 +28,10 @@ namespace HornetCloakColor.Tests
     public class RegressionReproTests
     {
         [Fact]
-        public void Repro1_ServerBroadcast_SurvivesMidDisconnectExceptionAndDeliversToOtherPlayers()
+        public void ServerBroadcast_SurvivesMidDisconnectExceptionAndDeliversToOtherPlayers()
         {
-            var sender = new FakeServerNetworkSender { ThrowOnPlayerId = 2 };
-            ServerCosmeticsPacketSender.Init(sender);
+            var fakeSender = new FakeServerNetworkSender { ThrowOnPlayerId = 2 };
+            var sender = new ServerCosmeticsSender(fakeSender);
 
             var players = new IServerPlayer[]
             {
@@ -38,31 +40,25 @@ namespace HornetCloakColor.Tests
                 new FakeServerPlayer(3),
             };
 
-            var ex = Record.Exception(() =>
-                ServerCosmeticsPacketSender.BroadcastCloakToOthers(
-                    senderId: 1,
-                    new WireCloakAppearance(new WireRgb(10, 200, 30), 110),
-                    players));
+            var delta = new PlayerCosmeticsDeltaPacket
+            {
+                Flags = CosmeticsFlags.HasCloak | CosmeticsFlags.HasUsername,
+                Cloak = new CloakNetAppearance(new CloakColor(10, 200, 30), 110),
+                HasCustomUsernameTint = true,
+                UsernameColor = new CloakColor(255, 100, 50),
+            };
+
+            var ex = Record.Exception(() => sender.BroadcastDeltaToOthers(senderId: 1, delta, players));
 
             Assert.Null(ex);
-            Assert.Contains((ushort)3, sender.DeliveredCloakRecipients);
-            Assert.DoesNotContain((ushort)1, sender.DeliveredCloakRecipients);
-
-            var ex2 = Record.Exception(() =>
-                ServerCosmeticsPacketSender.BroadcastUsernameTintToOthers(
-                    senderId: 1,
-                    new WireRgb(255, 100, 50),
-                    hasCustomUsernameTint: true,
-                    players));
-
-            Assert.Null(ex2);
-            Assert.Contains((ushort)3, sender.DeliveredUsernameRecipients);
+            Assert.Contains((ushort)3, fakeSender.DeliveredDeltaRecipients);
+            Assert.DoesNotContain((ushort)1, fakeSender.DeliveredDeltaRecipients);
         }
 
         [Fact]
-        public async Task Repro2_PlayerCosmeticsTracker_IsThreadSafeUnderConcurrentUpdatesAndSnapshots()
+        public async Task PlayerCosmeticsStore_IsThreadSafeUnderConcurrentUpdatesAndSnapshots()
         {
-            var tracker = new PlayerCosmeticsTracker();
+            var store = new PlayerCosmeticsStore();
             using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(350));
             Exception? failure = null;
 
@@ -72,10 +68,15 @@ namespace HornetCloakColor.Tests
                 while (!cts.IsCancellationRequested)
                 {
                     id = (ushort)((id + 1) % 32);
-                    tracker.SetCloak(id, new WireCloakAppearance(new WireRgb((byte)id, 100, 200), 100));
-                    tracker.SetUsernameTint(id, (id & 1) == 0, new WireRgb(200, (byte)id, 50));
+                    store.ApplyDelta(id, new PlayerCosmeticsDeltaPacket
+                    {
+                        Flags = CosmeticsFlags.HasCloak | CosmeticsFlags.HasUsername,
+                        Cloak = new CloakNetAppearance(new CloakColor((byte)id, 100, 200), 100),
+                        HasCustomUsernameTint = (id & 1) == 0,
+                        UsernameColor = new CloakColor(200, (byte)id, 50),
+                    });
                     if (id % 5 == 0)
-                        tracker.RemovePlayer(id);
+                        store.RemovePlayer(id);
                 }
             });
 
@@ -85,14 +86,8 @@ namespace HornetCloakColor.Tests
                 {
                     while (!cts.IsCancellationRequested)
                     {
-                        foreach (var kvp in tracker.Cloaks)
-                        {
-                            _ = kvp.Value;
-                        }
-                        foreach (var kvp in tracker.UsernameTints)
-                        {
-                            _ = kvp.Value;
-                        }
+                        var snap = store.BuildSnapshotExcluding(0);
+                        _ = snap.Entries.Count;
                     }
                 }
                 catch (Exception ex)
@@ -107,10 +102,10 @@ namespace HornetCloakColor.Tests
         }
 
         [Fact]
-        public void Repro3_ServerAddon_ClearsStateOnServerShutdown()
+        public void ServerAddon_SendsBulkSnapshotOnJoinAndClearsStateOnServerShutdown()
         {
             var api = new FakeServerApi();
-            var addon = new HornetCloakColor.Server.ServerAddon();
+            var addon = new HornetCloakColor.SSMP.Server.ServerAddon();
             addon.Initialize(api);
 
             var p1 = new FakeServerPlayer(1);
@@ -118,68 +113,64 @@ namespace HornetCloakColor.Tests
             api.ServerManagerImpl.AddPlayer(p1);
             api.ServerManagerImpl.AddPlayer(p2);
 
-            // Player 1 announces cloak + username
             api.NetServerImpl.SimulateReceive(
-                PacketId.CloakColorUpdate,
+                PacketId.CosmeticsDelta,
                 senderId: 1,
-                new CloakColorPacket { PlayerId = 0, Color = new WireRgb(10, 20, 30), TextureSaturationCenti = 125 });
-            api.NetServerImpl.SimulateReceive(
-                PacketId.UsernameColorUpdate,
-                senderId: 1,
-                new UsernameColorPacket { PlayerId = 0, Color = new WireRgb(99, 88, 77), HasCustomUsernameTint = true });
+                new PlayerCosmeticsDeltaPacket
+                {
+                    Flags = CosmeticsFlags.HasCloak | CosmeticsFlags.HasUsername,
+                    Cloak = new CloakNetAppearance(new CloakColor(10, 20, 30), 125),
+                    HasCustomUsernameTint = true,
+                    UsernameColor = new CloakColor(99, 88, 77),
+                });
 
-            // Host stops server, then starts a fresh session and Player 3 connects
-            api.ServerManagerImpl.FireShutdown();
-            api.NetServerImpl.Sender.DeliveredCloakRecipients.Clear();
-            api.NetServerImpl.Sender.DeliveredUsernameRecipients.Clear();
-
+            // Joining player receives rules + a single bulk snapshot containing player 1
             var p3 = new FakeServerPlayer(3);
             api.ServerManagerImpl.AddPlayer(p3);
             api.ServerManagerImpl.FirePlayerConnect(p3);
 
-            Assert.Empty(api.NetServerImpl.Sender.DeliveredCloakRecipients);
-            Assert.Empty(api.NetServerImpl.Sender.DeliveredUsernameRecipients);
+            Assert.Single(api.NetServerImpl.Sender.DeliveredSnapshots, s => s.Recipient == 3 && s.Snapshot.Entries.Count == 1);
+
+            // Host stops server, then starts a fresh session and Player 4 connects -> no stale snapshot
+            api.ServerManagerImpl.FireShutdown();
+            api.NetServerImpl.Sender.DeliveredSnapshots.Clear();
+
+            var p4 = new FakeServerPlayer(4);
+            api.ServerManagerImpl.AddPlayer(p4);
+            api.ServerManagerImpl.FirePlayerConnect(p4);
+
+            Assert.Empty(api.NetServerImpl.Sender.DeliveredSnapshots);
         }
 
         [Fact]
-        public void Repro4_StandaloneHeadlessSsmpServer_CanLoadAndInitializeServerAddonWithoutBepInExOrUnity()
+        public void StandaloneHeadlessSsmpServer_LoadsServerAddonWithZeroUnityOrBepInExDependencies()
         {
             var baseDir = AppContext.BaseDirectory;
             var ssmpDll = Path.Combine(baseDir, "SSMP.dll");
-            var satelliteDll = Path.Combine(baseDir, "HornetCloakColor.SSMP.dll");
+            var protocolDll = Path.Combine(baseDir, "HornetCloakColor.Protocol.dll");
+            var serverDll = Path.Combine(baseDir, "HornetCloakColor.SSMP.Server.dll");
             Assert.True(File.Exists(ssmpDll), $"Missing {ssmpDll}");
-            Assert.True(File.Exists(satelliteDll), $"Missing {satelliteDll}");
+            Assert.True(File.Exists(protocolDll), $"Missing {protocolDll}");
+            Assert.True(File.Exists(serverDll), $"Missing {serverDll}");
 
-            var alc = new HeadlessServerLoadContext(ssmpDll, satelliteDll);
+            var alc = new HeadlessServerLoadContext(ssmpDll, protocolDll, serverDll);
             try
             {
                 var ssmpAsm = alc.LoadFromAssemblyPath(ssmpDll);
                 var serverAddonBase = ssmpAsm.GetType("SSMP.Api.Server.ServerAddon", throwOnError: true)!;
-                var satAsm = alc.LoadFromAssemblyPath(satelliteDll);
+                var serverAsm = alc.LoadFromAssemblyPath(serverDll);
 
-                Type[] loadableTypes;
-                try
-                {
-                    loadableTypes = satAsm.GetTypes();
-                }
-                catch (ReflectionTypeLoadException ex)
-                {
-                    loadableTypes = ex.Types.Where(t => t != null).Cast<Type>().ToArray();
-                }
-
-                var serverAddonType = loadableTypes.FirstOrDefault(t =>
+                // Every type in HornetCloakColor.SSMP.Server must load cleanly without ReflectionTypeLoadException!
+                var allTypes = serverAsm.GetTypes();
+                var serverAddonType = allTypes.FirstOrDefault(t =>
                     t.IsClass && !t.IsAbstract && t.IsSubclassOf(serverAddonBase));
 
                 Assert.NotNull(serverAddonType);
 
-                var ctor = serverAddonType!.GetConstructor(Type.EmptyTypes);
-                Assert.NotNull(ctor);
-
-                // Constructing and reading Name / Version / ApiVersion must not touch HornetCloakColor.dll, BepInEx, or UnityEngine.
-                var instance = ctor!.Invoke(null);
+                var instance = Activator.CreateInstance(serverAddonType!);
                 Assert.NotNull(instance);
 
-                var nameProp = serverAddonType.GetProperty("Name", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                var nameProp = serverAddonType!.GetProperty("Name", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
                 var versionProp = serverAddonType.GetProperty("Version", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
                 Assert.Equal("HornetCloakColor", nameProp?.GetValue(instance));
                 Assert.False(string.IsNullOrWhiteSpace(versionProp?.GetValue(instance) as string));
@@ -190,16 +181,39 @@ namespace HornetCloakColor.Tests
             }
         }
 
+        [Fact]
+        public void SatelliteAssemblies_ContainNoBaseUnityPlugin_GuaranteeingZeroSoloBepInExErrors()
+        {
+            var assemblies = new[]
+            {
+                typeof(CloakColor).Assembly,
+                typeof(HornetCloakColor.SSMP.Server.ServerAddon).Assembly,
+                typeof(SsmpClientIntegration).Assembly,
+            };
+
+            foreach (var asm in assemblies)
+            {
+                var plugins = asm.GetTypes()
+                    .Where(t => typeof(BaseUnityPlugin).IsAssignableFrom(t)
+                                || t.GetCustomAttributesData().Any(a => a.AttributeType.Name == "BepInPlugin"))
+                    .ToArray();
+
+                Assert.Empty(plugins);
+            }
+        }
+
         private sealed class HeadlessServerLoadContext : AssemblyLoadContext
         {
             private readonly string _ssmpDll;
-            private readonly string _satelliteDll;
+            private readonly string _protocolDll;
+            private readonly string _serverDll;
 
-            public HeadlessServerLoadContext(string ssmpDll, string satelliteDll)
-                : base("HeadlessSSMPServerRepro", isCollectible: true)
+            public HeadlessServerLoadContext(string ssmpDll, string protocolDll, string serverDll)
+                : base("HeadlessSSMPServerV2", isCollectible: true)
             {
                 _ssmpDll = ssmpDll;
-                _satelliteDll = satelliteDll;
+                _protocolDll = protocolDll;
+                _serverDll = serverDll;
             }
 
             protected override Assembly? Load(AssemblyName assemblyName)
@@ -207,11 +221,14 @@ namespace HornetCloakColor.Tests
                 var name = assemblyName.Name ?? "";
                 if (name.Equals("SSMP", StringComparison.OrdinalIgnoreCase))
                     return LoadFromAssemblyPath(_ssmpDll);
-                if (name.Equals("HornetCloakColor.SSMP", StringComparison.OrdinalIgnoreCase))
-                    return LoadFromAssemblyPath(_satelliteDll);
+                if (name.Equals("HornetCloakColor.Protocol", StringComparison.OrdinalIgnoreCase))
+                    return LoadFromAssemblyPath(_protocolDll);
+                if (name.Equals("HornetCloakColor.SSMP.Server", StringComparison.OrdinalIgnoreCase))
+                    return LoadFromAssemblyPath(_serverDll);
 
-                // Explicitly block game / mod / Unity / BepInEx assemblies to simulate standalone SSMPServer.
+                // Strictly block game, core mod, client integration, Unity, and BepInEx assemblies.
                 if (name.Equals("HornetCloakColor", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("HornetCloakColor.SSMP.Client", StringComparison.OrdinalIgnoreCase)
                     || name.StartsWith("BepInEx", StringComparison.OrdinalIgnoreCase)
                     || name.StartsWith("UnityEngine", StringComparison.OrdinalIgnoreCase)
                     || name.Equals("Assembly-CSharp", StringComparison.OrdinalIgnoreCase))
@@ -226,13 +243,15 @@ namespace HornetCloakColor.Tests
         private sealed class FakeServerNetworkSender : IServerAddonNetworkSender<PacketId>
         {
             public ushort? ThrowOnPlayerId { get; set; }
-            public List<ushort> DeliveredCloakRecipients { get; } = new();
-            public List<ushort> DeliveredUsernameRecipients { get; } = new();
+            public List<ushort> DeliveredDeltaRecipients { get; } = new();
+            public List<(ushort Recipient, CosmeticsSnapshotPacket Snapshot)> DeliveredSnapshots { get; } = new();
 
             public void SendSingleData(PacketId packetId, IPacketData packetData, ushort playerId)
             {
                 if (ThrowOnPlayerId == playerId)
                     throw new InvalidOperationException($"Player with ID '{playerId}' is not connected");
+                if (packetId == PacketId.CosmeticsSnapshot && packetData is CosmeticsSnapshotPacket snap)
+                    DeliveredSnapshots.Add((playerId, snap));
             }
 
             public void SendSingleData(PacketId packetId, IPacketData packetData, params ushort[] playerIds)
@@ -247,10 +266,8 @@ namespace HornetCloakColor.Tests
             {
                 if (ThrowOnPlayerId == playerId)
                     throw new InvalidOperationException($"Player with ID '{playerId}' is not connected");
-                if (packetId == PacketId.CloakColorUpdate)
-                    DeliveredCloakRecipients.Add(playerId);
-                else if (packetId == PacketId.UsernameColorUpdate)
-                    DeliveredUsernameRecipients.Add(playerId);
+                if (packetId == PacketId.CosmeticsDelta)
+                    DeliveredDeltaRecipients.Add(playerId);
             }
 
             public void SendCollectionData<TPacketData>(PacketId packetId, TPacketData packetData, params ushort[] playerIds)
@@ -295,11 +312,11 @@ namespace HornetCloakColor.Tests
             public FakeServerNetworkReceiver Receiver { get; } = new();
             public bool IsStarted => true;
 
-            public IServerAddonNetworkSender<TPacketId> GetNetworkSender<TPacketId>(SSMP.Api.Server.ServerAddon addon)
+            public IServerAddonNetworkSender<TPacketId> GetNetworkSender<TPacketId>(global::SSMP.Api.Server.ServerAddon addon)
                 where TPacketId : Enum => (IServerAddonNetworkSender<TPacketId>)(object)Sender;
 
             public IServerAddonNetworkReceiver<TPacketId> GetNetworkReceiver<TPacketId>(
-                SSMP.Api.Server.ServerAddon addon,
+                global::SSMP.Api.Server.ServerAddon addon,
                 Func<TPacketId, IPacketData> packetInstantiator) where TPacketId : Enum =>
                 (IServerAddonNetworkReceiver<TPacketId>)(object)Receiver;
 
@@ -342,7 +359,7 @@ namespace HornetCloakColor.Tests
             public void SendMessage(ushort id, string message) { }
             public void SendMessage(IServerPlayer player, string message) { }
             public void BroadcastMessage(string message) { }
-            public void DisconnectPlayer(ushort id, SSMP.Networking.Packet.Data.DisconnectReason reason) { }
+            public void DisconnectPlayer(ushort id, global::SSMP.Networking.Packet.Data.DisconnectReason reason) { }
             public void ApplyServerSettings(ServerSettings settings) { }
         }
 

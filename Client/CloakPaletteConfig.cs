@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Text.RegularExpressions;
+using HornetCloakColor.Protocol;
 using HornetCloakColor.Shared;
 
 namespace HornetCloakColor.Client

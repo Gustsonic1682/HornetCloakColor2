@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using HornetCloakColor.Protocol;
 using HornetCloakColor.Shared;
 using UnityEngine;
 
@@ -303,26 +304,10 @@ namespace HornetCloakColor.Client
 
             color.ToHSV(out var h, out var s, out var v);
             mat.SetFloat(CloakShaderManager.TargetHueId, h);
-            mat.SetFloat(CloakShaderManager.TargetSatId, ComputeShaderTargetSat(s, satBoost));
-            mat.SetFloat(CloakShaderManager.TargetValId, Mathf.Lerp(0.6f, 1.4f, v));
+            mat.SetFloat(CloakShaderManager.TargetSatId, ColorMath.ComputeShaderTargetSat(s, satBoost));
+            mat.SetFloat(CloakShaderManager.TargetValId, ColorMath.ComputeShaderTargetVal(v));
             mat.SetFloat(CloakShaderManager.StrengthId, 1f);
             mat.SetTexture(CloakShaderManager.CloakMaskTexId, mask);
-        }
-
-        /// <summary>
-        /// Reference HSV saturation of vanilla Hornet cloak art (~0.65). Colors at or above this
-        /// saturation keep full <paramref name="satBoost"/>; pastels/muted picks (e.g. Ivory, Obsidian)
-        /// scale smoothly down to 0 instead of snapping between 0 and full saturation.
-        /// </summary>
-        internal const float ReferenceCloakSaturation = 0.65f;
-
-        internal static float ComputeShaderTargetSat(float colorSat, float satBoost)
-        {
-            if (colorSat <= 0.001f || satBoost <= 0f)
-                return 0f;
-
-            var normalizedSat = Math.Clamp(colorSat / ReferenceCloakSaturation, 0f, 1f);
-            return Math.Clamp(normalizedSat * satBoost, 0f, 2f);
         }
 
         /// <summary>Clamped <see cref="CloakColorConfig.TextureSaturationBoost"/>; 1 when plugin/config is unavailable.</summary>

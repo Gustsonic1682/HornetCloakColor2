@@ -2,25 +2,20 @@ using System;
 using System.Collections.Generic;
 using HornetCloakColor.Shared;
 
-namespace HornetCloakColor.Client
+namespace HornetCloakColor.Protocol
 {
-    internal enum CloakApplyIntent : byte
+    public enum CloakApplyIntent : byte
     {
-        /// <summary>Restore the original vanilla sharedMaterial (e.g. Default/#FFFFFF or no mask on disk).</summary>
         RestoreVanilla = 0,
-        /// <summary>Bind a pooled cloak-shader clone with HSV + mask properties.</summary>
         ApplyCloakShader,
-        /// <summary>Bind a pooled vertex-tint clone (fallback when shader bundle is unavailable).</summary>
         ApplyVertexTint,
     }
 
     /// <summary>
-    /// Pure, Unity-independent per-owner pool mapping <c>(sourceMaterial, maskKey)</c> to a reusable
-    /// cloned material so tk2d animation atlas swaps (<c>atlas0 ↔ atlas1 ↔ atlas2 ↔ atlas3</c>) reuse
-    /// existing clones instead of leaking a new native <c>Material</c> via <c>renderer.material</c> on
-    /// every single swap.
+    /// Pure per-owner pool mapping <c>(sourceMaterial, maskKey)</c> to a reusable cloned material so
+    /// tk2d animation atlas swaps reuse existing clones instead of leaking native materials.
     /// </summary>
-    internal sealed class CloakMaterialPool<TMat> where TMat : class
+    public sealed class CloakMaterialPool<TMat> where TMat : class
     {
         private readonly struct PoolKey : IEquatable<PoolKey>
         {
@@ -52,14 +47,9 @@ namespace HornetCloakColor.Client
         private readonly Dictionary<PoolKey, TMat> _clonesByKey = new();
         private readonly Dictionary<TMat, TMat> _sourceByClone = new(ReferenceComparer.Instance);
 
-        internal int Count => _clonesByKey.Count;
+        public int Count => _clonesByKey.Count;
 
-        /// <summary>
-        /// Decides what material action to take before any material cloning happens.
-        /// Default (<c>#FFFFFF</c>) always restores the original vanilla shader so untinted sprites
-        /// retain full vanilla shader features (<c>BLACKTHREAD</c>, ambient tint, etc.) with zero clones.
-        /// </summary>
-        internal static CloakApplyIntent DecideIntent(CloakColor color, bool hasCloakShader, bool hasMask)
+        public static CloakApplyIntent DecideIntent(CloakColor color, bool hasCloakShader, bool hasMask)
         {
             if (color.Equals(CloakColor.Default))
                 return CloakApplyIntent.RestoreVanilla;
@@ -70,18 +60,10 @@ namespace HornetCloakColor.Client
             return CloakApplyIntent.ApplyVertexTint;
         }
 
-        /// <summary>
-        /// If <paramref name="material"/> is a clone owned by this pool, returns its original vanilla
-        /// source material and <c>true</c>.
-        /// </summary>
-        internal bool TryGetSourceMaterial(TMat material, out TMat source) =>
+        public bool TryGetSourceMaterial(TMat material, out TMat source) =>
             _sourceByClone.TryGetValue(material, out source!);
 
-        /// <summary>
-        /// Returns an existing pooled clone for <paramref name="source"/> + <paramref name="maskKey"/>,
-        /// or creates and registers one via <paramref name="createClone"/>.
-        /// </summary>
-        internal TMat GetOrCreateClone(
+        public TMat GetOrCreateClone(
             TMat source,
             int maskKey,
             Func<TMat, TMat> createClone,
@@ -103,10 +85,7 @@ namespace HornetCloakColor.Client
             return clone;
         }
 
-        /// <summary>
-        /// Removes and destroys clones whose source material (or clone itself) is no longer alive.
-        /// </summary>
-        internal void PruneDead(Func<TMat, bool> isAlive, Action<TMat> destroy)
+        public void PruneDead(Func<TMat, bool> isAlive, Action<TMat> destroy)
         {
             if (_clonesByKey.Count == 0)
                 return;
@@ -134,8 +113,7 @@ namespace HornetCloakColor.Client
             }
         }
 
-        /// <summary>Destroys every pooled clone and clears the pool.</summary>
-        internal void DestroyAll(Action<TMat> destroy, Func<TMat, bool>? isAlive = null)
+        public void DestroyAll(Action<TMat> destroy, Func<TMat, bool>? isAlive = null)
         {
             if (_clonesByKey.Count == 0)
                 return;
@@ -149,5 +127,52 @@ namespace HornetCloakColor.Client
             _clonesByKey.Clear();
             _sourceByClone.Clear();
         }
+    }
+
+    /// <summary>
+    /// Generation tracker ensuring overlapping remote reapply schedules never overwrite newer cosmetics.
+    /// </summary>
+    public sealed class RemoteReapplyTracker
+    {
+        private readonly struct State
+        {
+            public readonly int Generation;
+            public readonly CloakNetAppearance Appearance;
+
+            public State(int generation, CloakNetAppearance appearance)
+            {
+                Generation = generation;
+                Appearance = appearance;
+            }
+        }
+
+        private readonly Dictionary<int, State> _byTargetId = new();
+
+        public int Register(int targetId, CloakNetAppearance appearance)
+        {
+            var nextGen = _byTargetId.TryGetValue(targetId, out var prev) ? prev.Generation + 1 : 1;
+            _byTargetId[targetId] = new State(nextGen, appearance);
+            return nextGen;
+        }
+
+        public bool TryGetCurrent(int targetId, int expectedGeneration, out CloakNetAppearance appearance)
+        {
+            if (_byTargetId.TryGetValue(targetId, out var state) && state.Generation == expectedGeneration)
+            {
+                appearance = state.Appearance;
+                return true;
+            }
+
+            appearance = default;
+            return false;
+        }
+
+        public void Complete(int targetId, int expectedGeneration)
+        {
+            if (_byTargetId.TryGetValue(targetId, out var state) && state.Generation == expectedGeneration)
+                _byTargetId.Remove(targetId);
+        }
+
+        public void Clear() => _byTargetId.Clear();
     }
 }

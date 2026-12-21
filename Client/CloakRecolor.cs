@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using HornetCloakColor.Protocol;
 using HornetCloakColor.Shared;
 using UnityEngine;
 using UnityEngine.Rendering;

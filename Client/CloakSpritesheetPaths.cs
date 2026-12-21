@@ -1,3 +1,4 @@
+using HornetCloakColor.Protocol;
 using UnityEngine;
 
 namespace HornetCloakColor.Client

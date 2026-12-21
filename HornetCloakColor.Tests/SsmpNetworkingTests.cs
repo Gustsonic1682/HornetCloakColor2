@@ -2,8 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using HornetCloakColor.Server;
 using HornetCloakColor.Shared;
+using HornetCloakColor.SSMP.Server;
 using SSMP.Math;
 using SSMP.Networking.Packet;
 using SSMP.Networking.Packet.Data;
@@ -14,13 +14,15 @@ namespace HornetCloakColor.Tests
     public class SsmpNetworkingTests
     {
         [Fact]
-        public void CloakColorPacket_RoundTripsBinaryAndDoesNotDropCollectionUpdates()
+        public void CosmeticsDeltaPacket_RoundTripsCombinedCloakAndUsername()
         {
-            var sent = new CloakColorPacket
+            var sent = new PlayerCosmeticsDeltaPacket
             {
                 PlayerId = 42,
-                Color = new WireRgb(56, 170, 90),
-                TextureSaturationCenti = 135,
+                Flags = CosmeticsFlags.HasCloak | CosmeticsFlags.HasUsername,
+                Cloak = new CloakNetAppearance(new CloakColor(56, 170, 90), 135),
+                HasCustomUsernameTint = true,
+                UsernameColor = new CloakColor(255, 128, 64),
             };
 
             Assert.True(sent.IsReliable);
@@ -29,36 +31,86 @@ namespace HornetCloakColor.Tests
             var wire = new MemoryPacket();
             sent.WriteData(wire);
 
-            var received = new CloakColorPacket();
+            var received = new PlayerCosmeticsDeltaPacket();
             received.ReadData(wire.Rewind());
 
-            Assert.Equal(sent.PlayerId, received.PlayerId);
-            Assert.Equal(sent.Color, received.Color);
-            Assert.Equal(sent.TextureSaturationCenti, received.TextureSaturationCenti);
+            Assert.Equal(PlayerCosmeticsDeltaPacket.CurrentProtocolVersion, received.ProtocolVersion);
+            Assert.Equal((ushort)42, received.PlayerId);
+            Assert.Equal(CosmeticsFlags.HasCloak | CosmeticsFlags.HasUsername, received.Flags);
+            Assert.Equal(sent.Cloak, received.Cloak);
+            Assert.True(received.HasCustomUsernameTint);
+            Assert.Equal(sent.UsernameColor, received.UsernameColor);
         }
 
         [Fact]
-        public void UsernameColorPacket_RoundTripsBinaryAndDoesNotDropCollectionUpdates()
+        public void CosmeticsDeltaPacket_RoundTripsCloakOnlyAndUsernameClear()
         {
-            var sent = new UsernameColorPacket
+            var cloakOnly = new PlayerCosmeticsDeltaPacket
             {
-                PlayerId = 7,
-                Color = new WireRgb(255, 255, 255),
-                HasCustomUsernameTint = true,
+                PlayerId = 3,
+                Flags = CosmeticsFlags.HasCloak,
+                Cloak = new CloakNetAppearance(new CloakColor(10, 20, 30), 110),
             };
 
-            Assert.True(sent.IsReliable);
-            Assert.False(sent.DropReliableDataIfNewerExists);
+            var wire1 = new MemoryPacket();
+            cloakOnly.WriteData(wire1);
+            var rx1 = new PlayerCosmeticsDeltaPacket();
+            rx1.ReadData(wire1.Rewind());
+
+            Assert.Equal(CosmeticsFlags.HasCloak, rx1.Flags);
+            Assert.Equal(cloakOnly.Cloak, rx1.Cloak);
+            Assert.False(rx1.HasCustomUsernameTint);
+
+            var clearName = new PlayerCosmeticsDeltaPacket
+            {
+                PlayerId = 3,
+                Flags = CosmeticsFlags.HasUsername,
+                HasCustomUsernameTint = false,
+            };
+
+            var wire2 = new MemoryPacket();
+            clearName.WriteData(wire2);
+            var rx2 = new PlayerCosmeticsDeltaPacket();
+            rx2.ReadData(wire2.Rewind());
+
+            Assert.Equal(CosmeticsFlags.HasUsername, rx2.Flags);
+            Assert.False(rx2.HasCustomUsernameTint);
+        }
+
+        [Fact]
+        public void CosmeticsSnapshotPacket_RoundTripsBulkPlayersInSinglePacket()
+        {
+            var store = new PlayerCosmeticsStore();
+            store.ApplyDelta(1, new PlayerCosmeticsDeltaPacket
+            {
+                Flags = CosmeticsFlags.HasCloak | CosmeticsFlags.HasUsername,
+                Cloak = new CloakNetAppearance(new CloakColor(220, 56, 72), 100),
+                HasCustomUsernameTint = true,
+                UsernameColor = new CloakColor(255, 255, 0),
+            });
+            store.ApplyDelta(2, new PlayerCosmeticsDeltaPacket
+            {
+                Flags = CosmeticsFlags.HasCloak,
+                Cloak = new CloakNetAppearance(new CloakColor(64, 148, 230), 150),
+            });
+            store.ApplyDelta(3, new PlayerCosmeticsDeltaPacket
+            {
+                Flags = CosmeticsFlags.HasCloak,
+                Cloak = new CloakNetAppearance(new CloakColor(1, 2, 3), 80),
+            });
+
+            var snapshot = store.BuildSnapshotExcluding(recipientId: 3);
+            Assert.Equal(2, snapshot.Entries.Count);
 
             var wire = new MemoryPacket();
-            sent.WriteData(wire);
+            snapshot.WriteData(wire);
 
-            var received = new UsernameColorPacket();
-            received.ReadData(wire.Rewind());
+            var decoded = new CosmeticsSnapshotPacket();
+            decoded.ReadData(wire.Rewind());
 
-            Assert.Equal(sent.PlayerId, received.PlayerId);
-            Assert.Equal(sent.Color, received.Color);
-            Assert.True(received.HasCustomUsernameTint);
+            Assert.Equal(2, decoded.Entries.Count);
+            Assert.Contains(decoded.Entries, e => e.PlayerId == 1 && e.Cloak.Color == new CloakColor(220, 56, 72) && e.HasCustomUsernameTint);
+            Assert.Contains(decoded.Entries, e => e.PlayerId == 2 && e.Cloak.Color == new CloakColor(64, 148, 230) && (e.Flags & CosmeticsFlags.HasUsername) == 0);
         }
 
         [Fact]
@@ -74,26 +126,29 @@ namespace HornetCloakColor.Tests
             var received = new ServerUsernameColorRulesPacket();
             received.ReadData(wire.Rewind());
 
+            Assert.Equal(ServerUsernameColorRulesPacket.CurrentProtocolVersion, received.ProtocolVersion);
             Assert.True(received.CustomUsernameColorsOverrideTeamColors);
         }
 
         [Fact]
-        public void ClientPacketCollection_RoundTripsMultiplePlayersWithoutDropping()
+        public void ClientDeltaCollection_RoundTripsMultiplePlayersWithoutDropping()
         {
-            var collection = (PacketDataCollection<CloakColorPacket>)
-                ClientAddonReceivePacketFactory.Instantiate(PacketId.CloakColorUpdate);
+            var collection = (PacketDataCollection<PlayerCosmeticsDeltaPacket>)
+                PacketFactories.InstantiateForClient(PacketId.CosmeticsDelta);
 
-            collection.DataInstances.Add(new CloakColorPacket
+            collection.DataInstances.Add(new PlayerCosmeticsDeltaPacket
             {
                 PlayerId = 1,
-                Color = new WireRgb(220, 56, 72),
-                TextureSaturationCenti = 100,
+                Flags = CosmeticsFlags.HasCloak,
+                Cloak = new CloakNetAppearance(new CloakColor(220, 56, 72), 100),
             });
-            collection.DataInstances.Add(new CloakColorPacket
+            collection.DataInstances.Add(new PlayerCosmeticsDeltaPacket
             {
                 PlayerId = 2,
-                Color = new WireRgb(64, 148, 230),
-                TextureSaturationCenti = 150,
+                Flags = CosmeticsFlags.HasCloak | CosmeticsFlags.HasUsername,
+                Cloak = new CloakNetAppearance(new CloakColor(64, 148, 230), 150),
+                HasCustomUsernameTint = true,
+                UsernameColor = new CloakColor(200, 100, 50),
             });
 
             Assert.True(collection.IsReliable);
@@ -102,47 +157,30 @@ namespace HornetCloakColor.Tests
             var wire = new MemoryPacket();
             collection.WriteData(wire);
 
-            var decoded = (PacketDataCollection<CloakColorPacket>)
-                ClientAddonReceivePacketFactory.Instantiate(PacketId.CloakColorUpdate);
+            var decoded = (PacketDataCollection<PlayerCosmeticsDeltaPacket>)
+                PacketFactories.InstantiateForClient(PacketId.CosmeticsDelta);
             decoded.ReadData(wire.Rewind());
 
             Assert.Equal(2, decoded.DataInstances.Count);
-            var p1 = Assert.IsType<CloakColorPacket>(decoded.DataInstances[0]);
-            var p2 = Assert.IsType<CloakColorPacket>(decoded.DataInstances[1]);
+            var p1 = Assert.IsType<PlayerCosmeticsDeltaPacket>(decoded.DataInstances[0]);
+            var p2 = Assert.IsType<PlayerCosmeticsDeltaPacket>(decoded.DataInstances[1]);
             Assert.Equal((ushort)1, p1.PlayerId);
-            Assert.Equal(new WireRgb(220, 56, 72), p1.Color);
+            Assert.Equal(new CloakColor(220, 56, 72), p1.Cloak.Color);
             Assert.Equal((ushort)2, p2.PlayerId);
-            Assert.Equal((byte)150, p2.TextureSaturationCenti);
+            Assert.Equal((byte)150, p2.Cloak.TextureSaturationCenti);
+            Assert.Equal(new CloakColor(200, 100, 50), p2.UsernameColor);
         }
 
         [Fact]
-        public void PacketFactories_HandleKnownIds()
+        public void PacketFactories_HandleAllV2Ids()
         {
-            Assert.IsType<CloakColorPacket>(ServerAddonReceivePacketFactory.Instantiate(PacketId.CloakColorUpdate));
-            Assert.IsType<UsernameColorPacket>(ServerAddonReceivePacketFactory.Instantiate(PacketId.UsernameColorUpdate));
-            Assert.IsType<ServerUsernameColorRulesPacket>(ServerAddonReceivePacketFactory.Instantiate(PacketId.ServerUsernameColorRules));
+            Assert.IsType<PlayerCosmeticsDeltaPacket>(PacketFactories.InstantiateForServer(PacketId.CosmeticsDelta));
+            Assert.IsType<CosmeticsSnapshotPacket>(PacketFactories.InstantiateForServer(PacketId.CosmeticsSnapshot));
+            Assert.IsType<ServerUsernameColorRulesPacket>(PacketFactories.InstantiateForServer(PacketId.ServerUsernameColorRules));
 
-            Assert.IsType<PacketDataCollection<CloakColorPacket>>(ClientAddonReceivePacketFactory.Instantiate(PacketId.CloakColorUpdate));
-            Assert.IsType<PacketDataCollection<UsernameColorPacket>>(ClientAddonReceivePacketFactory.Instantiate(PacketId.UsernameColorUpdate));
-            Assert.IsType<ServerUsernameColorRulesPacket>(ClientAddonReceivePacketFactory.Instantiate(PacketId.ServerUsernameColorRules));
-        }
-
-        [Fact]
-        public void PlayerCosmeticsTracker_TracksAndRemovesPlayers()
-        {
-            var tracker = new PlayerCosmeticsTracker();
-            var appearance = new WireCloakAppearance(new WireRgb(10, 20, 30), 120);
-            tracker.SetCloak(5, appearance);
-            tracker.SetUsernameTint(5, true, new WireRgb(255, 255, 255));
-
-            Assert.Equal(appearance, tracker.Cloaks[5]);
-            Assert.Equal(new WireRgb(255, 255, 255), tracker.UsernameTints[5]);
-
-            tracker.SetUsernameTint(5, false, WireRgb.Default);
-            Assert.False(tracker.UsernameTints.ContainsKey(5));
-
-            tracker.RemovePlayer(5);
-            Assert.False(tracker.Cloaks.ContainsKey(5));
+            Assert.IsType<PacketDataCollection<PlayerCosmeticsDeltaPacket>>(PacketFactories.InstantiateForClient(PacketId.CosmeticsDelta));
+            Assert.IsType<CosmeticsSnapshotPacket>(PacketFactories.InstantiateForClient(PacketId.CosmeticsSnapshot));
+            Assert.IsType<ServerUsernameColorRulesPacket>(PacketFactories.InstantiateForClient(PacketId.ServerUsernameColorRules));
         }
 
         private sealed class MemoryPacket : IPacket

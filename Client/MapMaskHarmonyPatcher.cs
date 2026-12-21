@@ -2,51 +2,30 @@ using System;
 using System.Reflection;
 using HarmonyLib;
 using HornetCloakColor.Shared;
-using HornetCloakColor;
 using UnityEngine;
 
 namespace HornetCloakColor.Client
 {
     /// <summary>
-    /// Hooks the three places the Hornet "mask" map markers are positioned/instantiated:
+    /// Hooks vanilla local map icon positioning so the local Hornet compass mask receives the chosen cloak color:
     /// <list type="bullet">
-    ///   <item><see cref="GameMap.PositionCompassAndCorpse"/> — local player icon on the
-    ///         zoomed-in (per-area) map.</item>
-    ///   <item><c>InventoryWideMap.UpdatePositions</c> / <c>PositionIcon</c> — local player icon tint on the wide
-    ///         "overall" map only (SSMP does not show remote players there by design).</item>
-    ///   <item><c>SSMP.Game.Client.MapManager.CreatePlayerIcon</c> — remote players' icons
-    ///         when SSMP multiplayer is active.</item>
+    ///   <item><see cref="GameMap.PositionCompassAndCorpse"/> — local player icon on the zoomed-in (per-area) map.</item>
+    ///   <item><c>InventoryWideMap.UpdatePositions</c> / <c>PositionIcon</c> — local player icon on the wide map.</item>
     /// </list>
+    /// SSMP remote player map icons are hooked separately by <c>HornetCloakColor.SSMP.Client</c>.
     /// </summary>
     internal static class MapMaskHarmonyPatcher
     {
         private const string HarmonyId = "hornet.cloak.color.mapmask";
-        private static Harmony? _harmony;
-        private static bool _vanillaApplied;
-        private static bool _ssmpApplied;
+        private static bool _applied;
 
         internal static void Apply()
         {
-            _harmony ??= new Harmony(HarmonyId);
+            if (_applied) return;
+            _applied = true;
 
-            if (!_vanillaApplied)
-            {
-                _vanillaApplied = true;
-                ApplyVanillaMapTintPatches(_harmony);
-            }
+            var harmony = new Harmony(HarmonyId);
 
-            // Mono-player / no SSMP: skip SSMP assembly patches entirely (no wasted reflection).
-            // Retryable if SSMP loads after this plugin (called from SsmpIntegrationRetryRoutine).
-            if (!_ssmpApplied && SSMPBridge.IsAvailable)
-            {
-                _ssmpApplied = true;
-                ApplySsmpCompanionPatches(_harmony);
-            }
-        }
-
-        /// <summary>Game map + wide inventory map mask tint only — no SSMP types referenced.</summary>
-        private static void ApplyVanillaMapTintPatches(Harmony harmony)
-        {
             var gameMapPosition = AccessTools.Method(typeof(GameMap), nameof(GameMap.PositionCompassAndCorpse));
             if (gameMapPosition != null)
             {
@@ -55,10 +34,6 @@ namespace HornetCloakColor.Client
                     postfix: new HarmonyMethod(AccessTools.Method(typeof(MapMaskHarmonyPatcher), nameof(GameMap_PositionCompassAndCorpse_Postfix))));
             }
 
-            // Wide / overall map uses a separate compass icon Transform on InventoryWideMap.
-            // Two hooks because UpdatePositions might not be called on every state change:
-            //   - UpdatePositions: re-hook on each wide-map open
-            //   - PositionIcon: per-icon (compass + corpse), called whenever an icon is placed
             var wideMapType = AccessTools.TypeByName("InventoryWideMap");
             if (wideMapType != null)
             {
@@ -87,43 +62,6 @@ namespace HornetCloakColor.Client
             else
             {
                 Log.Warn("InventoryWideMap type not found — wide-map tint disabled");
-            }
-        }
-
-        /// <summary>
-        /// SSMP-only: attach <see cref="MapMaskTint"/> when remote player icons are created.
-        /// Display/broadcast/visibility are left to stock SSMP.
-        /// </summary>
-        private static void ApplySsmpCompanionPatches(Harmony harmony)
-        {
-            TryPatchSsmpCreatePlayerIcon(harmony);
-        }
-
-        /// <summary>Postfix on SSMP <c>MapManager.CreatePlayerIcon</c> when the SSMP plugin is loaded.</summary>
-        private static void TryPatchSsmpCreatePlayerIcon(Harmony harmony)
-        {
-            var mapManagerType = SsmpReflect.MapManager;
-            var vec2Type = SsmpReflect.MathVector2;
-            if (mapManagerType != null && vec2Type != null)
-            {
-                var createIcon = AccessTools.Method(mapManagerType, "CreatePlayerIcon", new[] { typeof(ushort), vec2Type });
-                if (createIcon != null)
-                {
-                    harmony.Patch(
-                        createIcon,
-                        postfix: new HarmonyMethod(AccessTools.Method(typeof(MapMaskHarmonyPatcher), nameof(MapManager_CreatePlayerIcon_Postfix))));
-                    Log.Info("Hooked SSMP MapManager.CreatePlayerIcon");
-                }
-                else
-                {
-                    Log.Warn("SSMP MapManager type found but CreatePlayerIcon(ushort, Vector2) not — remote map tint disabled");
-                }
-            }
-            else if (SSMPBridge.IsAvailable)
-            {
-                Log.Warn(
-                    "SSMP plugin loaded but MapManager / Math.Vector2 types not found via reflection — " +
-                    "remote map tint disabled. SSMP may have changed namespaces.");
             }
         }
 
@@ -161,10 +99,6 @@ namespace HornetCloakColor.Client
             }
         }
 
-        // Resolve the wide-map compass icon. The serialized `compassIcon` Transform field
-        // is sometimes null at the time UpdatePositions runs (depending on prefab wiring),
-        // so we fall back to a child lookup. Both the prefab and the runtime hierarchy use
-        // the literal name "Compass Icon" (see logs).
         private static Transform? ResolveWideMapCompassIcon(object instance)
         {
             var compassField = instance.GetType().GetField("compassIcon", BindingFlags.Public | BindingFlags.Instance);
@@ -180,15 +114,10 @@ namespace HornetCloakColor.Client
             return null;
         }
 
-        // PositionIcon(Transform icon, Vector2 mapBoundsPos, bool isActive, MapZone)
-        // Called for both the compass and the corpse icon. We tint only when this is the
-        // compass icon (matched against the InventoryWideMap.compassIcon field if set,
-        // else against the literal name).
         private static void InventoryWideMap_PositionIcon_Postfix(object __instance, Transform icon, bool isActive)
         {
             var plugin = HornetCloakColorPlugin.Instance;
-            if (plugin == null) return;
-            if (icon == null) return;
+            if (plugin == null || icon == null) return;
 
             try
             {
@@ -206,52 +135,6 @@ namespace HornetCloakColor.Client
             catch (Exception ex)
             {
                 Log.Warn($"MapMaskHarmonyPatcher: PositionIcon tint failed: {ex.Message}");
-            }
-        }
-
-        private static void MapManager_CreatePlayerIcon_Postfix(ushort id, object __instance)
-        {
-            var go = TryGetMapIconGameObject(__instance, id);
-            if (go == null)
-            {
-                if (CloakPaletteConfig.LogMapIconDiagnostics)
-                    Log.Warn($"[MapIcon] CreatePlayerIcon postfix: no GameObject on map entry for player {id} (create failed or entry missing).");
-                return;
-            }
-
-            var tint = go.GetComponent<MapMaskTint>();
-            if (tint == null) tint = go.AddComponent<MapMaskTint>();
-
-            var color = SSMPBridge.GetRemoteMapColorOrDefault(id);
-            if (CloakPaletteConfig.LogMapIconDiagnostics)
-                Log.Info($"[MapIcon] CreatePlayerIcon → MapMaskTint on '{go.name}' player {id} (active={go.activeInHierarchy}) color={color}");
-            tint.InitRemote(id, color);
-        }
-
-        private static GameObject? TryGetMapIconGameObject(object mapManager, ushort id)
-        {
-            try
-            {
-                var mapType = mapManager.GetType();
-                var entriesField = mapType.GetField("_mapEntries", BindingFlags.Instance | BindingFlags.NonPublic);
-                var dict = entriesField?.GetValue(mapManager);
-                if (dict == null) return null;
-
-                var tryGet = dict.GetType().GetMethod("TryGetValue");
-                if (tryGet == null) return null;
-
-                var args = new object?[] { id, null };
-                var invokeResult = tryGet.Invoke(dict, args);
-                if (invokeResult is not bool ok || !ok || args[1] == null) return null;
-
-                var entry = args[1]!;
-                var goProp = entry.GetType().GetProperty("GameObject", BindingFlags.Public | BindingFlags.Instance);
-                return goProp?.GetValue(entry) as GameObject;
-            }
-            catch (Exception ex)
-            {
-                Log.Warn($"MapMaskHarmonyPatcher: could not read map icon for player {id}: {ex.Message}");
-                return null;
             }
         }
     }

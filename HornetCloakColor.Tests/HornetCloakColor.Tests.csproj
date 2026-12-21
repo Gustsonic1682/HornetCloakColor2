@@ -22,10 +22,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\src\HornetCloakColor.Protocol\HornetCloakColor.Protocol.csproj" />
     <ProjectReference Include="..\HornetCloakColor.csproj" />
-    <Reference Include="HornetCloakColor.SSMP">
-      <HintPath>$(MSBuildThisFileDirectory)..\bin\$(Configuration)\netstandard2.1\HornetCloakColor.SSMP.dll</HintPath>
+    <ProjectReference Include="..\src\HornetCloakColor.SSMP.Server\HornetCloakColor.SSMP.Server.csproj" />
+
+    <Reference Include="HornetCloakColor.SSMP.Client">
+      <HintPath>$(MSBuildThisFileDirectory)..\bin\$(Configuration)\netstandard2.1\HornetCloakColor.SSMP.Client.dll</HintPath>
     </Reference>
+
     <Reference Include="SSMP" Condition="'$(SSMPDll)' != '' And Exists('$(SSMPDll)')">
       <HintPath>$(SSMPDll)</HintPath>
     </Reference>

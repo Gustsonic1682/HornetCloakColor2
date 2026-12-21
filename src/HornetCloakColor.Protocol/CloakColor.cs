@@ -1,11 +1,9 @@
 using System;
-using UnityEngine;
 
 namespace HornetCloakColor.Shared
 {
     /// <summary>
-    /// Compact RGB color representation transmitted over the network.
-    /// Stored as three bytes (0-255) to keep packets small.
+    /// Pure, Unity-independent 24-bit RGB color shared across Core, Protocol, Client, and headless SSMP Server.
     /// </summary>
     public readonly struct CloakColor : IEquatable<CloakColor>
     {
@@ -20,17 +18,12 @@ namespace HornetCloakColor.Shared
             B = b;
         }
 
-        /// <summary>
-        /// Default (no tint) — pure white multiplier keeps the original sprite colors intact.
-        /// </summary>
-        public static CloakColor Default => new CloakColor(255, 255, 255);
-
-        public Color ToUnityColor() => new Color(R / 255f, G / 255f, B / 255f, 1f);
+        /// <summary>Default (no tint) — pure white leaves vanilla sprite colors and shaders intact.</summary>
+        public static CloakColor Default => new(255, 255, 255);
 
         /// <summary>
-        /// Convert this RGB color to (hue, saturation, value), each in 0-1.
-        /// Matches Unity's <c>Color.RGBToHSV</c> output without calling into UnityEngine,
-        /// so pure logic and headless tests work without the Unity runtime.
+        /// Converts this RGB color to (hue, saturation, value), each in [0, 1].
+        /// Matches Unity's <c>Color.RGBToHSV</c> without any Unity runtime dependency.
         /// </summary>
         public void ToHSV(out float h, out float s, out float v)
         {
@@ -64,17 +57,8 @@ namespace HornetCloakColor.Shared
                 h += 1f;
         }
 
-        public static CloakColor FromUnityColor(Color color)
-        {
-            return new CloakColor(
-                (byte)Mathf.Clamp(Mathf.RoundToInt(color.r * 255f), 0, 255),
-                (byte)Mathf.Clamp(Mathf.RoundToInt(color.g * 255f), 0, 255),
-                (byte)Mathf.Clamp(Mathf.RoundToInt(color.b * 255f), 0, 255));
-        }
-
         /// <summary>
         /// Parse a color string. Accepts "#RRGGBB", "RRGGBB", or "r,g,b" (decimal 0-255).
-        /// Returns false on failure.
         /// </summary>
         public static bool TryParse(string value, out CloakColor color)
         {
@@ -94,7 +78,7 @@ namespace HornetCloakColor.Shared
                 return true;
             }
 
-            var hex = trimmed.StartsWith("#") ? trimmed.Substring(1) : trimmed;
+            var hex = trimmed.StartsWith("#", StringComparison.Ordinal) ? trimmed.Substring(1) : trimmed;
             if (hex.Length != 6) return false;
 
             try
@@ -114,7 +98,7 @@ namespace HornetCloakColor.Shared
         public override string ToString() => $"#{R:X2}{G:X2}{B:X2}";
 
         public bool Equals(CloakColor other) => R == other.R && G == other.G && B == other.B;
-        public override bool Equals(object obj) => obj is CloakColor other && Equals(other);
+        public override bool Equals(object? obj) => obj is CloakColor other && Equals(other);
         public override int GetHashCode() => (R << 16) | (G << 8) | B;
 
         public static bool operator ==(CloakColor a, CloakColor b) => a.Equals(b);

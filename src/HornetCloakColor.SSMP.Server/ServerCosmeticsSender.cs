@@ -1,0 +1,101 @@
+using System;
+using System.Collections.Generic;
+using SSMP.Api.Server;
+using SSMP.Api.Server.Networking;
+using SSMP.Logging;
+using SSMP.Networking.Packet;
+
+namespace HornetCloakColor.SSMP.Server
+{
+    /// <summary>
+    /// Instance-scoped outbound cosmetics sender for <see cref="ServerAddon"/>.
+    /// Guards every send per recipient so a mid-disconnect client cannot abort broadcasts to others.
+    /// </summary>
+    public sealed class ServerCosmeticsSender
+    {
+        private readonly IServerAddonNetworkSender<PacketId> _sender;
+        private readonly ILogger? _logger;
+
+        public ServerCosmeticsSender(IServerAddonNetworkSender<PacketId> sender, ILogger? logger = null)
+        {
+            _sender = sender ?? throw new ArgumentNullException(nameof(sender));
+            _logger = logger;
+        }
+
+        public void SendRulesTo(ushort recipientId, bool customUsernameColorsOverrideTeamColors)
+        {
+            TrySendSingle(
+                PacketId.ServerUsernameColorRules,
+                new ServerUsernameColorRulesPacket
+                {
+                    CustomUsernameColorsOverrideTeamColors = customUsernameColorsOverrideTeamColors,
+                },
+                recipientId);
+        }
+
+        public void SendSnapshotTo(ushort recipientId, CosmeticsSnapshotPacket snapshot)
+        {
+            if (snapshot.Entries.Count == 0)
+                return;
+
+            TrySendSingle(PacketId.CosmeticsSnapshot, snapshot, recipientId);
+        }
+
+        public void BroadcastDeltaToOthers(
+            ushort senderId,
+            PlayerCosmeticsDeltaPacket delta,
+            IReadOnlyCollection<IServerPlayer> players)
+        {
+            foreach (var other in players)
+            {
+                if (other.Id == senderId) continue;
+
+                TrySendCollection(
+                    PacketId.CosmeticsDelta,
+                    new PlayerCosmeticsDeltaPacket
+                    {
+                        ProtocolVersion = PlayerCosmeticsDeltaPacket.CurrentProtocolVersion,
+                        PlayerId = senderId,
+                        Flags = delta.Flags,
+                        Cloak = delta.Cloak,
+                        HasCustomUsernameTint = delta.HasCustomUsernameTint,
+                        UsernameColor = delta.UsernameColor,
+                    },
+                    other.Id);
+            }
+        }
+
+        private void TrySendSingle(PacketId packetId, IPacketData data, ushort recipientId)
+        {
+            try
+            {
+                _sender.SendSingleData(packetId, data, recipientId);
+            }
+            catch (Exception ex)
+            {
+                LogWarn($"HornetCloakColor: failed to send {packetId} to player {recipientId} ({ex.GetType().Name}: {ex.Message}).");
+            }
+        }
+
+        private void TrySendCollection<TPacketData>(PacketId packetId, TPacketData data, ushort recipientId)
+            where TPacketData : IPacketData, new()
+        {
+            try
+            {
+                _sender.SendCollectionData(packetId, data, recipientId);
+            }
+            catch (Exception ex)
+            {
+                LogWarn($"HornetCloakColor: failed to send {packetId} to player {recipientId} ({ex.GetType().Name}: {ex.Message}).");
+            }
+        }
+
+        private void LogWarn(string message)
+        {
+            if (_logger != null)
+                _logger.Warn(message);
+            else
+                Console.Error.WriteLine($"[Warn : HornetCloakColor] {message}");
+        }
+    }
+}

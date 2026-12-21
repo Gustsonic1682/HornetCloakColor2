@@ -49,7 +49,7 @@ namespace HornetCloakColor.Client
                 if (!input.TextModel.IsTextValid)
                     return;
 
-                var hex = CloakColor.FromUnityColor(c).ToString();
+                var hex = c.ToCloakColor().ToString();
                 if (!string.Equals(stringEntry.Value, hex, StringComparison.OrdinalIgnoreCase))
                     stringEntry.Value = hex;
             }

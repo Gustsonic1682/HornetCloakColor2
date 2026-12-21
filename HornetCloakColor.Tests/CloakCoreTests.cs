@@ -1,14 +1,27 @@
 using System;
+using System.IO;
 using HornetCloakColor.Client;
 using HornetCloakColor.Interop;
+using HornetCloakColor.Protocol;
 using HornetCloakColor.Shared;
-using UnityEngine;
 using Xunit;
 
 namespace HornetCloakColor.Tests
 {
     public class CloakCoreTests
     {
+        private static string RepoRoot
+        {
+            get
+            {
+                var dir = new DirectoryInfo(AppContext.BaseDirectory);
+                while (dir != null && !File.Exists(Path.Combine(dir.FullName, "HornetCloakColor.csproj")))
+                    dir = dir.Parent;
+                Assert.NotNull(dir);
+                return dir!.FullName;
+            }
+        }
+
         [Theory]
         [InlineData("#FF0080", 255, 0, 128)]
         [InlineData("00ffaa", 0, 255, 170)]
@@ -47,7 +60,6 @@ namespace HornetCloakColor.Tests
             Assert.InRange(s, 0.70f, 0.75f);
             Assert.InRange(v, 0.88f, 0.92f);
 
-            // Pure black / white / grey
             new CloakColor(0, 0, 0).ToHSV(out var bh, out var bs, out var bv);
             Assert.Equal(0f, bh);
             Assert.Equal(0f, bs);
@@ -58,7 +70,6 @@ namespace HornetCloakColor.Tests
             Assert.Equal(0f, ws);
             Assert.Equal(1f, wv);
 
-            // Pure red / green / blue hue anchors
             new CloakColor(255, 0, 0).ToHSV(out var rh, out var rs, out var rv);
             Assert.Equal(0f, rh, precision: 4);
             Assert.Equal(1f, rs, precision: 4);
@@ -84,46 +95,54 @@ namespace HornetCloakColor.Tests
         }
 
         [Fact]
-        public void ComputeShaderTargetSat_ScalesPastelsSmoothlyAndPreservesVividColors()
+        public void ColorMath_ComputesSmoothSaturationAndDarkValueCurves()
         {
-            // Pure grey -> 0 saturation
-            Assert.Equal(0f, CloakMaterialApplier.ComputeShaderTargetSat(0f, 1f));
-            Assert.Equal(0f, CloakMaterialApplier.ComputeShaderTargetSat(0.0005f, 1.5f));
+            Assert.Equal(0f, ColorMath.ComputeShaderTargetSat(0f, 1f));
+            Assert.Equal(0f, ColorMath.ComputeShaderTargetSat(0.0005f, 1.5f));
+            Assert.Equal(0f, ColorMath.ComputeShaderTargetSat(0.8f, 0f));
 
-            // Zero boost -> 0 saturation
-            Assert.Equal(0f, CloakMaterialApplier.ComputeShaderTargetSat(0.8f, 0f));
+            Assert.Equal(1f, ColorMath.ComputeShaderTargetSat(0.75f, 1f), precision: 4);
+            Assert.Equal(1.6f, ColorMath.ComputeShaderTargetSat(1.0f, 1.6f), precision: 4);
 
-            // Vivid colors (>= ReferenceCloakSaturation) preserve full satBoost
-            Assert.Equal(1f, CloakMaterialApplier.ComputeShaderTargetSat(0.75f, 1f), precision: 4);
-            Assert.Equal(1.6f, CloakMaterialApplier.ComputeShaderTargetSat(1.0f, 1.6f), precision: 4);
-
-            // Ivory (~0.146) and Obsidian (~0.273) scale down smoothly instead of snapping to 1.0
-            CloakColorConfig.ResolvePresetColor(CloakColorConfig.Preset.Ivory, "").ToHSV(out _, out var ivoryS, out _);
-            CloakColorConfig.ResolvePresetColor(CloakColorConfig.Preset.Obsidian, "").ToHSV(out _, out var obsidianS, out _);
-            var ivoryTarget = CloakMaterialApplier.ComputeShaderTargetSat(ivoryS, 1f);
-            var obsidianTarget = CloakMaterialApplier.ComputeShaderTargetSat(obsidianS, 1f);
+            ColorPresetCatalog.ResolveCloak(CloakPreset.Ivory, "").ToHSV(out _, out var ivoryS, out _);
+            ColorPresetCatalog.ResolveCloak(CloakPreset.Obsidian, "").ToHSV(out _, out var obsidianS, out var obsidianV);
+            var ivoryTarget = ColorMath.ComputeShaderTargetSat(ivoryS, 1f);
+            var obsidianTarget = ColorMath.ComputeShaderTargetSat(obsidianS, 1f);
 
             Assert.InRange(ivoryTarget, 0.15f, 0.30f);
             Assert.InRange(obsidianTarget, 0.35f, 0.50f);
             Assert.True(ivoryTarget < obsidianTarget);
+
+            // Dark/black values actually darken below the old 0.60 floor while staying monotonic
+            var blackVal = ColorMath.ComputeShaderTargetVal(0f);
+            var obsidianVal = ColorMath.ComputeShaderTargetVal(obsidianV);
+            var midVal = ColorMath.ComputeShaderTargetVal(0.5f);
+            var whiteVal = ColorMath.ComputeShaderTargetVal(1f);
+
+            Assert.InRange(blackVal, 0.15f, 0.22f);
+            Assert.True(blackVal < obsidianVal);
+            Assert.True(obsidianVal < 0.55f);
+            Assert.True(obsidianVal < midVal);
+            Assert.True(midVal < whiteVal);
+            Assert.InRange(whiteVal, 1.35f, 1.40f);
         }
 
         [Fact]
-        public void UsernameColorConfig_MatchesAllCloakPresets()
+        public void ColorPresetCatalog_MatchesAllCloakAndUsernamePresets()
         {
             var cloak = new CloakColor(12, 34, 56);
-            Assert.Equal(CloakColor.Default, UsernameColorConfig.ResolveRgb(UsernameColorPreset.Disabled, "#FF0000", cloak));
-            Assert.Equal(cloak, UsernameColorConfig.ResolveRgb(UsernameColorPreset.MatchCloak, "#FF0000", cloak));
-            Assert.Equal(new CloakColor(0x11, 0x22, 0x33), UsernameColorConfig.ResolveRgb(UsernameColorPreset.Custom, "#112233", cloak));
+            Assert.Equal(CloakColor.Default, ColorPresetCatalog.ResolveUsername(UsernamePreset.Disabled, "#FF0000", cloak));
+            Assert.Equal(cloak, ColorPresetCatalog.ResolveUsername(UsernamePreset.MatchCloak, "#FF0000", cloak));
+            Assert.Equal(new CloakColor(0x11, 0x22, 0x33), ColorPresetCatalog.ResolveUsername(UsernamePreset.Custom, "#112233", cloak));
 
-            foreach (CloakColorConfig.Preset p in Enum.GetValues(typeof(CloakColorConfig.Preset)))
+            foreach (CloakPreset p in Enum.GetValues(typeof(CloakPreset)))
             {
-                if (p == CloakColorConfig.Preset.Custom) continue;
-                var usernamePreset = (UsernameColorPreset)((int)p + (int)UsernameColorPreset.Custom);
+                if (p == CloakPreset.Custom) continue;
+                var usernamePreset = (UsernamePreset)((int)p + (int)UsernamePreset.Custom);
                 Assert.Equal(p.ToString(), usernamePreset.ToString());
                 Assert.Equal(
-                    CloakColorConfig.ResolvePresetColor(p, ""),
-                    UsernameColorConfig.ResolveRgb(usernamePreset, "", cloak));
+                    ColorPresetCatalog.ResolveCloak(p, ""),
+                    ColorPresetCatalog.ResolveUsername(usernamePreset, "", cloak));
             }
         }
 
@@ -144,6 +163,34 @@ namespace HornetCloakColor.Tests
 
             Assert.Equal("tex", CloakDiskNames.SanitizeFileStem(".."));
             Assert.Equal("tex", CloakDiskNames.SanitizeFileStem(""));
+        }
+
+        [Fact]
+        public void MaskIndex_IndexesShippedMasksAndResolvesAliasesAndPatchworkStems()
+        {
+            var masksRoot = Path.Combine(RepoRoot, "CloakMasks");
+            var index = MaskIndex.BuildFromDirectory(masksRoot);
+
+            Assert.True(index.Tk2dMaskCount + index.Texture2DMaskCount >= 70);
+            Assert.True(index.Texture2DFamilyPrefixes.Count > 0);
+
+            // Direct lookup + Player Prefab -> Knight alias
+            Assert.True(index.TryResolveTk2dMaskPath("Knight", "atlas0", "atlas0 (Instance)", out var knightPath));
+            Assert.True(index.TryResolveTk2dMaskPath("Player Prefab", "atlas0", "atlas0 (Instance)", out var aliasPath));
+            Assert.Equal(knightPath, aliasPath);
+
+            // Patchwork spritesheet swap: texture renamed to a custom name, material still says "atlas0 (Instance)"
+            Assert.True(index.TryResolveTk2dMaskPath("Knight", "patchwork_custom_sheet", "atlas0 (Instance)", out var patchworkPath));
+            Assert.Equal(knightPath, patchworkPath);
+
+            // Absent atlas resolves cleanly in O(1) without disk access
+            Assert.False(index.TryResolveTk2dMaskPath("NonExistentCollection", "atlas99", null, out _));
+
+            // Resident vs transient classification
+            Assert.True(MaskIndex.IsResidentCollection("Knight"));
+            Assert.True(MaskIndex.IsResidentCollection("Player Prefab"));
+            Assert.True(MaskIndex.IsResidentCollection("Hornet Cln"));
+            Assert.False(MaskIndex.IsResidentCollection("Boss Cutscene Cln"));
         }
 
         [Fact]
@@ -234,12 +281,11 @@ namespace HornetCloakColor.Tests
             Assert.True(tracker.TryGetCurrent(99, g2, out var resolved));
             Assert.Equal(newer, resolved);
 
-            // Completing the stale generation must NOT evict the active newer generation.
-            tracker.Complete(99, g1);
+            tracker.Complete(targetId: 99, g1);
             Assert.True(tracker.TryGetCurrent(99, g2, out resolved));
             Assert.Equal(newer, resolved);
 
-            tracker.Complete(99, g2);
+            tracker.Complete(targetId: 99, g2);
             Assert.False(tracker.TryGetCurrent(99, g2, out _));
         }
 

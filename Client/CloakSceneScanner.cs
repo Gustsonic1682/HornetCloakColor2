@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
+using HornetCloakColor.Protocol;
 using HornetCloakColor.Shared;
 using UnityEngine;
 using UnityEngine.SceneManagement;

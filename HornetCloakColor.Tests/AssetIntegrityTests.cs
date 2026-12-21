@@ -3,6 +3,9 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using HornetCloakColor.Client;
+using HornetCloakColor.Shared;
+using HornetCloakColor.SSMP.Client;
+using HornetCloakColor.SSMP.Server;
 using Xunit;
 
 namespace HornetCloakColor.Tests
@@ -56,7 +59,6 @@ namespace HornetCloakColor.Tests
                 Assert.True(bytes.Length >= 24, $"Mask PNG too small: {path}");
                 Assert.Equal(pngMagic, bytes.Take(8).ToArray());
 
-                // Big-endian IHDR width/height at offsets 16..23
                 var width = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
                 var height = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
                 Assert.True(width > 0 && height > 0, $"Invalid PNG dimensions in {path}: {width}x{height}");
@@ -64,12 +66,17 @@ namespace HornetCloakColor.Tests
         }
 
         [Fact]
-        public void MainAndSatelliteAssemblies_ShareSynchronizedVersion()
+        public void AllFourAssemblies_ShareSynchronizedVersion()
         {
+            var protocolVer = typeof(CloakColor).Assembly.GetName().Version;
             var mainVer = typeof(HornetCloakColorPlugin).Assembly.GetName().Version;
-            var satVer = typeof(HornetCloakColor.Server.ServerAddon).Assembly.GetName().Version;
+            var serverVer = typeof(ServerAddon).Assembly.GetName().Version;
+            var clientVer = typeof(SsmpClientIntegration).Assembly.GetName().Version;
+
             Assert.NotNull(mainVer);
-            Assert.Equal(mainVer, satVer);
+            Assert.Equal(mainVer, protocolVer);
+            Assert.Equal(mainVer, serverVer);
+            Assert.Equal(mainVer, clientVer);
         }
 
         [Fact]
