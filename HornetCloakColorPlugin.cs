@@ -1,5 +1,6 @@
 using System.Collections;
 using BepInEx;
+using BepInEx.Bootstrap;
 using BepInEx.Logging;
 using HornetCloakColor.Client;
 using HornetCloakColor.Interop;
@@ -37,9 +38,6 @@ namespace HornetCloakColor
             if (sweepDelays != null && sweepDelays.Length > 0)
                 StartCoroutine(AllowlistMissingMaskSweepRoutine(sweepDelays));
 
-            // Stand up the scene-wide scanner before the hero loads so orphan Hornet
-            // renderers (steam-vent recoil, item-get pose, etc.) get tinted as soon as
-            // they appear, even if the hero's hierarchy never owns them.
             CloakSceneScanner.EnsureCreated();
 
             ColorConfig = new CloakColorConfig(Config);
@@ -82,8 +80,7 @@ namespace HornetCloakColor
             CloakColorApplier.Apply(hero.gameObject, color);
             CloakColorApplier.SetLocalSceneColor(color);
 
-            PushLocalCloakToSsmp();
-            PushLocalUsernameToSsmpAndVisual();
+            PushLocalCosmeticsToSsmp();
         }
 
         private void OnConfigColorChanged(CloakColor color)
@@ -95,31 +92,22 @@ namespace HornetCloakColor
                 CloakColorApplier.Apply(HeroController.SilentInstance.gameObject, color);
 
             CloakColorApplier.SetLocalSceneColor(color);
-            PushLocalCloakToSsmp();
 
             LocalMapMaskTint.Refresh(global::GameManager.instance?.gameMap, color);
             MapMaskTint.BroadcastLocalColor(color);
 
-            PushLocalUsernameToSsmpAndVisual();
+            PushLocalCosmeticsToSsmp();
         }
 
-        private void OnUsernameTintConfigChanged()
-        {
-            PushLocalUsernameToSsmpAndVisual();
-        }
+        private void OnUsernameTintConfigChanged() => PushLocalCosmeticsToSsmp();
 
-        private void PushLocalCloakToSsmp() =>
-            Ssmp?.OnLocalCloakChanged(GetLocalCloakAppearance());
-
-        private void PushLocalUsernameToSsmpAndVisual()
+        private void PushLocalCosmeticsToSsmp()
         {
             if (Ssmp == null) return;
 
-            if (UsernameColorConfig.IsDisabled)
-                Ssmp.OnLocalUsernameChanged(false, CloakColor.Default);
-            else
-                Ssmp.OnLocalUsernameChanged(true, UsernameColorConfig.ResolveRgb(ColorConfig));
-
+            var usernameEnabled = !UsernameColorConfig.IsDisabled;
+            var usernameRgb = usernameEnabled ? UsernameColorConfig.ResolveRgb(ColorConfig) : CloakColor.Default;
+            Ssmp.SyncLocalCosmetics(GetLocalCloakAppearance(), usernameEnabled, usernameRgb);
             Ssmp.RefreshLocalUsernameVisual();
         }
 
@@ -135,6 +123,8 @@ namespace HornetCloakColor
         public CloakColor GetLocalUsernameRgb() => UsernameColorConfig.ResolveRgb(ColorConfig);
 
         public bool LogMapIconDiagnostics => CloakPaletteConfig.LogMapIconDiagnostics;
+
+        public bool IsPluginLoaded(string pluginGuid) => Chainloader.PluginInfos.ContainsKey(pluginGuid);
 
         public void ApplyRemoteCloak(GameObject playerObject, CloakNetAppearance appearance, bool scheduleReapply)
         {
@@ -154,6 +144,9 @@ namespace HornetCloakColor
 
         public void SetRemoteMapColor(ushort playerId, CloakColor color) =>
             PlayerMapMaskTintRegistry.SetColor(playerId, color);
+
+        public void RemoveRemoteMapColor(ushort playerId) =>
+            PlayerMapMaskTintRegistry.Unregister(playerId);
 
         public void ClearRemoteMapColors() =>
             PlayerMapMaskTintRegistry.Clear();

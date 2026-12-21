@@ -25,43 +25,50 @@ namespace HornetCloakColor.SSMP.Client
         internal static void Apply(ICloakRuntimeHost host, ClientAddon addon)
         {
             if (_applied) return;
-            _applied = true;
             _host = host;
             _addon = addon;
 
-            var ssmpAsm = typeof(IClientApi).Assembly;
-            var mapManagerType = ssmpAsm.GetType("SSMP.Game.Client.MapManager", throwOnError: false);
-            if (mapManagerType == null)
+            try
             {
-                host.LogWarn("SsmpMapIconPatcher: SSMP.Game.Client.MapManager not found — remote map tint disabled.");
-                return;
-            }
+                var ssmpAsm = typeof(IClientApi).Assembly;
+                var mapManagerType = ssmpAsm.GetType("SSMP.Game.Client.MapManager", throwOnError: false);
+                if (mapManagerType == null)
+                {
+                    host.LogWarn("SsmpMapIconPatcher: SSMP.Game.Client.MapManager not found — remote map tint disabled.");
+                    return;
+                }
 
-            var createIcon = AccessTools.Method(
-                mapManagerType,
-                "CreatePlayerIcon",
-                new[] { typeof(ushort), typeof(global::SSMP.Math.Vector2) });
-            if (createIcon == null)
+                var createIcon = AccessTools.Method(
+                    mapManagerType,
+                    "CreatePlayerIcon",
+                    new[] { typeof(ushort), typeof(global::SSMP.Math.Vector2) });
+                if (createIcon == null)
+                {
+                    host.LogWarn("SsmpMapIconPatcher: MapManager.CreatePlayerIcon not found — remote map tint disabled.");
+                    return;
+                }
+
+                _mapEntriesField = mapManagerType.GetField("_mapEntries", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (_mapEntriesField != null)
+                {
+                    var dictType = _mapEntriesField.FieldType;
+                    _dictTryGetValue = dictType.GetMethod("TryGetValue");
+                    var args = dictType.IsGenericType ? dictType.GetGenericArguments() : Array.Empty<Type>();
+                    if (args.Length == 2)
+                        _entryGameObjectProp = args[1].GetProperty("GameObject", BindingFlags.Public | BindingFlags.Instance);
+                }
+
+                var harmony = new Harmony(HarmonyId);
+                harmony.Patch(
+                    createIcon,
+                    postfix: new HarmonyMethod(AccessTools.Method(typeof(SsmpMapIconPatcher), nameof(CreatePlayerIcon_Postfix))));
+                _applied = true;
+                host.LogInfo("Hooked SSMP MapManager.CreatePlayerIcon.");
+            }
+            catch (Exception ex)
             {
-                host.LogWarn("SsmpMapIconPatcher: MapManager.CreatePlayerIcon not found — remote map tint disabled.");
-                return;
+                host.LogWarn($"SsmpMapIconPatcher: failed to patch CreatePlayerIcon: {ex.Message}");
             }
-
-            _mapEntriesField = mapManagerType.GetField("_mapEntries", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (_mapEntriesField != null)
-            {
-                var dictType = _mapEntriesField.FieldType;
-                _dictTryGetValue = dictType.GetMethod("TryGetValue");
-                var args = dictType.IsGenericType ? dictType.GetGenericArguments() : Array.Empty<Type>();
-                if (args.Length == 2)
-                    _entryGameObjectProp = args[1].GetProperty("GameObject", BindingFlags.Public | BindingFlags.Instance);
-            }
-
-            var harmony = new Harmony(HarmonyId);
-            harmony.Patch(
-                createIcon,
-                postfix: new HarmonyMethod(AccessTools.Method(typeof(SsmpMapIconPatcher), nameof(CreatePlayerIcon_Postfix))));
-            host.LogInfo("Hooked SSMP MapManager.CreatePlayerIcon.");
         }
 
         private static void CreatePlayerIcon_Postfix(ushort id, object __instance)

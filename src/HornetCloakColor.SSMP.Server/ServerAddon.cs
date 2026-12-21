@@ -84,13 +84,21 @@ namespace HornetCloakColor.SSMP.Server
 
         private void OnCosmeticsDelta(ushort senderId, PlayerCosmeticsDeltaPacket data)
         {
-            if (data.Flags == CosmeticsFlags.None)
+            if (data == null || !data.IsValidVersion)
                 return;
 
-            _store.ApplyDelta(senderId, data);
+            if ((data.Flags & CosmeticsFlags.AllKnown) == CosmeticsFlags.None)
+                return;
 
-            if (_api == null || _sender == null) return;
-            _sender.BroadcastDeltaToOthers(senderId, data, _api.ServerManager.Players);
+            if (_api == null || _sender == null)
+                return;
+
+            // Reject late deltas from players who already disconnected so ghost entries never linger.
+            if (!_api.ServerManager.TryGetPlayer(senderId, out _))
+                return;
+
+            var authoritative = _store.ApplyDelta(senderId, data);
+            _sender.BroadcastDeltaToOthers(senderId, authoritative, _api.ServerManager.Players);
         }
 
         private static string ResolveAddonVersion()

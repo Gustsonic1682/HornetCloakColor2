@@ -12,7 +12,7 @@ namespace HornetCloakColor.SSMP.Server
     /// </summary>
     public enum PacketId
     {
-        /// <summary>Client -> Server (single) or Server -> Client (collection): player cloak and/or username delta.</summary>
+        /// <summary>Client -> Server (single, full state) or Server -> Client (collection, authoritative delta).</summary>
         CosmeticsDelta = 0,
         /// <summary>Server -> Client (single): bulk snapshot of all other players on connect.</summary>
         CosmeticsSnapshot = 1,
@@ -26,11 +26,12 @@ namespace HornetCloakColor.SSMP.Server
         None = 0,
         HasCloak = 1 << 0,
         HasUsername = 1 << 1,
+        AllKnown = HasCloak | HasUsername,
     }
 
     /// <summary>
-    /// Unified, versioned cosmetics delta packet. Replaces separate v1 cloak &amp; username packets
-    /// while remaining extensible via <see cref="Flags"/>.
+    /// Unified, versioned cosmetics packet carrying an authoritative server-assigned <see cref="Revision"/>
+    /// so retransmitted reliable collection entries or delayed snapshots can never overwrite newer state.
     /// </summary>
     public sealed class PlayerCosmeticsDeltaPacket : IPacketData
     {
@@ -42,18 +43,23 @@ namespace HornetCloakColor.SSMP.Server
 
         public byte ProtocolVersion = CurrentProtocolVersion;
         public ushort PlayerId;
+        public uint Revision;
         public CosmeticsFlags Flags;
         public CloakNetAppearance Cloak = CloakNetAppearance.Default;
         public bool HasCustomUsernameTint;
         public CloakColor UsernameColor = CloakColor.Default;
 
+        public bool IsValidVersion => ProtocolVersion == CurrentProtocolVersion;
+
         public void WriteData(IPacket packet)
         {
+            var sanitizedFlags = Flags & CosmeticsFlags.AllKnown;
             packet.Write(ProtocolVersion);
             packet.Write(PlayerId);
-            packet.Write((byte)Flags);
+            packet.Write(Revision);
+            packet.Write((byte)sanitizedFlags);
 
-            if ((Flags & CosmeticsFlags.HasCloak) != 0)
+            if ((sanitizedFlags & CosmeticsFlags.HasCloak) != 0)
             {
                 packet.Write(Cloak.Color.R);
                 packet.Write(Cloak.Color.G);
@@ -61,7 +67,7 @@ namespace HornetCloakColor.SSMP.Server
                 packet.Write(Cloak.TextureSaturationCenti);
             }
 
-            if ((Flags & CosmeticsFlags.HasUsername) != 0)
+            if ((sanitizedFlags & CosmeticsFlags.HasUsername) != 0)
             {
                 packet.Write(HasCustomUsernameTint);
                 if (HasCustomUsernameTint)
@@ -77,7 +83,8 @@ namespace HornetCloakColor.SSMP.Server
         {
             ProtocolVersion = packet.ReadByte();
             PlayerId = packet.ReadUShort();
-            Flags = (CosmeticsFlags)packet.ReadByte();
+            Revision = packet.ReadUInt();
+            Flags = (CosmeticsFlags)packet.ReadByte() & CosmeticsFlags.AllKnown;
 
             if ((Flags & CosmeticsFlags.HasCloak) != 0)
             {
@@ -116,8 +123,7 @@ namespace HornetCloakColor.SSMP.Server
     }
 
     /// <summary>
-    /// Bulk join snapshot sending all known players' cosmetics in a single reliable packet
-    /// instead of 2*N separate collection packets.
+    /// Bulk join snapshot sending all known players' cosmetics in a single reliable packet.
     /// </summary>
     public sealed class CosmeticsSnapshotPacket : IPacketData
     {
@@ -128,6 +134,8 @@ namespace HornetCloakColor.SSMP.Server
 
         public byte ProtocolVersion = CurrentProtocolVersion;
         public List<PlayerCosmeticsDeltaPacket> Entries { get; } = new();
+
+        public bool IsValidVersion => ProtocolVersion == CurrentProtocolVersion;
 
         public void WriteData(IPacket packet)
         {
@@ -153,8 +161,7 @@ namespace HornetCloakColor.SSMP.Server
     }
 
     /// <summary>
-    /// Server rules sent once on connect. Also acts as the deterministic server-ready handshake trigger
-    /// so the client pushes its stored local cosmetics immediately upon receipt without arbitrary frame delays.
+    /// Server rules sent once on connect. Also acts as the deterministic server-ready handshake trigger.
     /// </summary>
     public sealed class ServerUsernameColorRulesPacket : IPacketData
     {
@@ -165,6 +172,8 @@ namespace HornetCloakColor.SSMP.Server
 
         public byte ProtocolVersion = CurrentProtocolVersion;
         public bool CustomUsernameColorsOverrideTeamColors;
+
+        public bool IsValidVersion => ProtocolVersion == CurrentProtocolVersion;
 
         public void WriteData(IPacket packet)
         {

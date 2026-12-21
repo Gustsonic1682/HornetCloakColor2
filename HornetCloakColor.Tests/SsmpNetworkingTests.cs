@@ -19,6 +19,7 @@ namespace HornetCloakColor.Tests
             var sent = new PlayerCosmeticsDeltaPacket
             {
                 PlayerId = 42,
+                Revision = 7,
                 Flags = CosmeticsFlags.HasCloak | CosmeticsFlags.HasUsername,
                 Cloak = new CloakNetAppearance(new CloakColor(56, 170, 90), 135),
                 HasCustomUsernameTint = true,
@@ -36,10 +37,33 @@ namespace HornetCloakColor.Tests
 
             Assert.Equal(PlayerCosmeticsDeltaPacket.CurrentProtocolVersion, received.ProtocolVersion);
             Assert.Equal((ushort)42, received.PlayerId);
+            Assert.Equal((uint)7, received.Revision);
             Assert.Equal(CosmeticsFlags.HasCloak | CosmeticsFlags.HasUsername, received.Flags);
             Assert.Equal(sent.Cloak, received.Cloak);
             Assert.True(received.HasCustomUsernameTint);
             Assert.Equal(sent.UsernameColor, received.UsernameColor);
+        }
+
+        [Fact]
+        public void CosmeticsDeltaPacket_SanitizesUnknownFlagsAndReportsInvalidProtocolVersion()
+        {
+            var sent = new PlayerCosmeticsDeltaPacket
+            {
+                ProtocolVersion = 99,
+                PlayerId = 5,
+                Revision = 3,
+                Flags = CosmeticsFlags.HasCloak | (CosmeticsFlags)0x80,
+                Cloak = new CloakNetAppearance(new CloakColor(1, 2, 3), 100),
+            };
+
+            var wire = new MemoryPacket();
+            sent.WriteData(wire);
+
+            var received = new PlayerCosmeticsDeltaPacket();
+            received.ReadData(wire.Rewind());
+
+            Assert.False(received.IsValidVersion);
+            Assert.Equal(CosmeticsFlags.HasCloak, received.Flags);
         }
 
         [Fact]

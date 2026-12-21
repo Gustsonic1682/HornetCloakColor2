@@ -31,6 +31,8 @@
     <BepInExPluginName>HornetCloakColor</BepInExPluginName>
 
     <RootNamespace>HornetCloakColor</RootNamespace>
+
+    <_HasSsmpDll Condition="('$(SSMPDll)' != '' And Exists('$(SSMPDll)')) Or Exists('$(SilksongFolder)/BepInEx/plugins/SSMP/SSMP.dll') Or Exists('$(MSBuildThisFileDirectory)..\SSMP\bin\Release\netstandard2.1\SSMP.dll')">true</_HasSsmpDll>
   </PropertyGroup>
 
   <ItemGroup>
@@ -75,7 +77,8 @@
   <!--
   Embed platform-specific cloak-tint shader bundles (Unity builds differ per OS).
   Logical names match CloakShaderManager (windows|linux|mac/cloakshader.bundle).
-  If no bundle is present the mod still works — whole-character vertex tint fallback.
+  If no bundle is present in a dev build, cloak-only mode falls back to vertex tint.
+  Release Thunderstore packaging requires all three platform bundles.
   -->
   <ItemGroup Condition="Exists('Resources/windows/cloakshader.bundle')">
     <EmbeddedResource Include="Resources/windows/cloakshader.bundle">
@@ -92,15 +95,22 @@
       <LogicalName>mac/cloakshader.bundle</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
-  <Target Name="WarnIfShaderBundleMissing" BeforeTargets="CoreCompile" Condition="!Exists('Resources/windows/cloakshader.bundle') And !Exists('Resources/linux/cloakshader.bundle') And !Exists('Resources/mac/cloakshader.bundle')">
-    <Message Importance="High" Text="No cloak shader bundles under Resources/ (windows|linux|mac/cloakshader.bundle). Cloak-only mode will fall back to whole-character tint at runtime. See Shaders/README.md to bake bundles." />
+  <Target Name="WarnIfShaderBundleMissing" BeforeTargets="CoreCompile" Condition="!Exists('Resources/windows/cloakshader.bundle') Or !Exists('Resources/linux/cloakshader.bundle') Or !Exists('Resources/mac/cloakshader.bundle')">
+    <Message Importance="High" Text="One or more cloak shader bundles are missing under Resources/ (windows|linux|mac/cloakshader.bundle). Dev builds fall back to vertex tint; Thunderstore packaging requires all three." />
   </Target>
 
-  <Target Name="BuildSSMPSatellites" BeforeTargets="CopyAndPackageMod">
+  <Target Name="BuildSSMPSatellites" BeforeTargets="CopyAndPackageMod" Condition="'$(_HasSsmpDll)' == 'true'">
     <MSBuild Projects="$(MSBuildThisFileDirectory)src\HornetCloakColor.SSMP.Client\HornetCloakColor.SSMP.Client.csproj"
-             Properties="Configuration=$(Configuration);Platform=$(Platform);AddSyntheticProjectReferencesForSolutionDependencies=false"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);AddSyntheticProjectReferencesForSolutionDependencies=false;HornetCloakColorAssemblyPath=$(TargetPath);HornetCloakColorOutDir=$(TargetDir)"
              RemoveProperties="CurrentSolutionConfigurationContents;BuildingSolutionFile"
-             Targets="Restore;Build" />
+             Targets="Restore" />
+    <MSBuild Projects="$(MSBuildThisFileDirectory)src\HornetCloakColor.SSMP.Client\HornetCloakColor.SSMP.Client.csproj"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);AddSyntheticProjectReferencesForSolutionDependencies=false;HornetCloakColorAssemblyPath=$(TargetPath);HornetCloakColorOutDir=$(TargetDir)"
+             RemoveProperties="CurrentSolutionConfigurationContents;BuildingSolutionFile"
+             Targets="Build" />
+  </Target>
+  <Target Name="WarnIfSsmpMissing" BeforeTargets="CopyAndPackageMod" Condition="'$(_HasSsmpDll)' != 'true'">
+    <Message Importance="High" Text="SSMP.dll not found — skipping HornetCloakColor.SSMP.Server/Client satellite build (solo core build only)." />
   </Target>
 
   <!-- Repo manifest.json: tooling / mirrors; tcli still reads thunderstore.toml for the published zip. Version and deps follow MSBuild properties above. -->
@@ -112,7 +122,17 @@
   </Target>
 
   <Target Name="CopyAndPackageMod" AfterTargets="PostBuildEvent">
-    <!-- Stage thunderstore/temp; thunderstore.toml copies ./temp → /plugins in the package (r2modman maps under BepInEx/plugins/Author-Package/). -->
+    <PropertyGroup>
+      <ThunderstoreDir>$(ProjectDir)/thunderstore</ThunderstoreDir>
+      <CanPackThunderstore Condition="'$(SkipThunderstorePack)' != 'true' And Exists('$(ThunderstoreDir)/thunderstore.toml') And Exists('$(ThunderstoreDir)/icon.png')">true</CanPackThunderstore>
+    </PropertyGroup>
+
+    <!-- Guard Thunderstore releases so a missing shader bundle or SSMP DLL can never ship silently. -->
+    <Error Condition="'$(CanPackThunderstore)' == 'true' And (!Exists('Resources/windows/cloakshader.bundle') Or !Exists('Resources/linux/cloakshader.bundle') Or !Exists('Resources/mac/cloakshader.bundle'))"
+           Text="Cannot pack Thunderstore release: missing one or more platform shader bundles under Resources/{windows,linux,mac}/cloakshader.bundle." />
+    <Error Condition="'$(CanPackThunderstore)' == 'true' And (!Exists('$(TargetDir)HornetCloakColor.Protocol.dll') Or !Exists('$(TargetDir)HornetCloakColor.SSMP.Server.dll') Or !Exists('$(TargetDir)HornetCloakColor.SSMP.Client.dll'))"
+           Text="Cannot pack Thunderstore release: missing one or more required DLLs (Protocol, SSMP.Server, SSMP.Client) in '$(TargetDir)'." />
+
     <ItemGroup>
       <Binaries Include="$(TargetPath)" LocalDir="/" />
       <Binaries Include="$(TargetDir)$(TargetName).pdb" LocalDir="/" Condition="Exists('$(TargetDir)$(TargetName).pdb')" />
@@ -125,18 +145,14 @@
       <Binaries Include="$(TargetDir)cloak_palette.json" LocalDir="/" Condition="Exists('$(TargetDir)cloak_palette.json')" />
       <_CloakMaskShipped Include="$(MSBuildProjectDirectory)\CloakMasks\**\*.*" Exclude="$(MSBuildProjectDirectory)\CloakMasks\**\*-original.png" Condition="Exists('$(MSBuildProjectDirectory)\CloakMasks')" />
     </ItemGroup>
-    <PropertyGroup>
-      <ThunderstoreDir>$(ProjectDir)/thunderstore</ThunderstoreDir>
-    </PropertyGroup>
 
-    <!-- Local install (if Silksong path is configured): same folder name r2modman uses under BepInEx/plugins. -->
+    <!-- Local install (if Silksong path is configured): remove obsolete v1 satellite DLL on upgrade, then copy v2 files. -->
+    <Delete Files="$(SilksongPluginsFolder)/$(ThunderstorePluginInstallFolder)/HornetCloakColor.SSMP.dll;$(SilksongPluginsFolder)/$(ThunderstorePluginInstallFolder)/HornetCloakColor.SSMP.pdb"
+            Condition="'$(SilksongPluginsFolder)' != '' And Exists('$(SilksongPluginsFolder)')" />
     <Copy SourceFiles="@(Binaries)" DestinationFolder="$(SilksongPluginsFolder)/$(ThunderstorePluginInstallFolder)/%(Binaries.LocalDir)" Condition="'$(SilksongPluginsFolder)' != '' And Exists('$(SilksongPluginsFolder)')" />
     <Copy SourceFiles="@(_CloakMaskShipped)" DestinationFiles="$(SilksongPluginsFolder)/$(ThunderstorePluginInstallFolder)/CloakMasks/%(RecursiveDir)%(Filename)%(Extension)" SkipUnchangedFiles="true" Condition="'$(SilksongPluginsFolder)' != '' And Exists('$(SilksongPluginsFolder)') And '@(_CloakMaskShipped)' != ''" />
 
     <!-- Thunderstore: dotnet tcli build reads thunderstore.toml; [[build.copy]] target is the path inside the zip. -->
-    <PropertyGroup>
-      <CanPackThunderstore Condition="'$(SkipThunderstorePack)' != 'true' And Exists('$(ThunderstoreDir)/thunderstore.toml') And Exists('$(ThunderstoreDir)/icon.png')">true</CanPackThunderstore>
-    </PropertyGroup>
     <RemoveDir Directories="$(ThunderstoreDir)/temp;$(ThunderstoreDir)/dist" Condition="'$(CanPackThunderstore)' == 'true'" />
     <MakeDir Directories="$(ThunderstoreDir)/temp" Condition="'$(CanPackThunderstore)' == 'true'" />
     <Copy SourceFiles="@(Binaries)" DestinationFolder="$(ThunderstoreDir)/temp" Condition="'$(CanPackThunderstore)' == 'true'" />

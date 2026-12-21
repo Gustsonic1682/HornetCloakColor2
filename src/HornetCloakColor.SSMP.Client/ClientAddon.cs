@@ -14,7 +14,7 @@ namespace HornetCloakColor.SSMP.Client
 {
     /// <summary>
     /// SSMP client-side addon (v2 unified protocol).
-    /// Handles join snapshots, delta updates, server rules handshake, and remote visuals.
+    /// Handles join snapshots, revision-ordered delta updates, server rules handshake, and remote visuals.
     /// </summary>
     internal sealed class ClientAddon : global::SSMP.Api.Client.ClientAddon
     {
@@ -28,6 +28,8 @@ namespace HornetCloakColor.SSMP.Client
         private readonly ICloakRuntimeHost _host;
         private readonly Dictionary<ushort, CloakNetAppearance> _remoteCloaks = new();
         private readonly Dictionary<ushort, CloakColor> _remoteUsernames = new();
+        private readonly Dictionary<ushort, uint> _lastAppliedRevision = new();
+        private readonly HashSet<ushort> _tintedRemoteUsernames = new();
 
         private IClientApi? _api;
         private ClientCosmeticsSender? _sender;
@@ -46,9 +48,7 @@ namespace HornetCloakColor.SSMP.Client
         internal ClientAddon(ICloakRuntimeHost host)
         {
             _host = host ?? throw new ArgumentNullException(nameof(host));
-            _localCloak = host.GetLocalCloakAppearance();
-            _localUsernameEnabled = !host.IsLocalUsernameTintDisabled;
-            _localUsernameColor = host.GetLocalUsernameRgb();
+            SyncLocalFromHost();
         }
 
         public override void Initialize(IClientApi clientApi)
@@ -81,17 +81,12 @@ namespace HornetCloakColor.SSMP.Client
             _host.LogInfo("SSMP client addon initialized.");
         }
 
-        internal void SetLocalCloak(CloakNetAppearance appearance)
+        internal void SyncLocalCosmetics(CloakNetAppearance cloak, bool usernameEnabled, CloakColor usernameColor)
         {
-            _localCloak = appearance;
-            _sender?.TrySendCloakUpdate(_localCloak);
-        }
-
-        internal void SetLocalUsername(bool enabled, CloakColor color)
-        {
-            _localUsernameEnabled = enabled;
-            _localUsernameColor = color;
-            _sender?.TrySendUsernameUpdate(_localUsernameEnabled, _localUsernameColor);
+            _localCloak = cloak;
+            _localUsernameEnabled = usernameEnabled;
+            _localUsernameColor = usernameEnabled ? usernameColor : CloakColor.Default;
+            _sender?.TrySendFullLocalState(_localCloak, _localUsernameEnabled, _localUsernameColor);
         }
 
         internal CloakColor GetRemoteMapColorOrDefault(ushort playerId) =>
@@ -133,6 +128,8 @@ namespace HornetCloakColor.SSMP.Client
             return false;
         }
 
+        internal void MarkRemoteUsernameTinted(ushort playerId) => _tintedRemoteUsernames.Add(playerId);
+
         private void OnConnected()
         {
             _pushedAfterServerReady = false;
@@ -144,17 +141,13 @@ namespace HornetCloakColor.SSMP.Client
         {
             _remoteCloaks.Clear();
             _remoteUsernames.Clear();
+            _lastAppliedRevision.Clear();
+            _tintedRemoteUsernames.Clear();
             _host.ClearRemoteMapColors();
             _serverCustomUsernameOverridesTeam = false;
             _pushedAfterServerReady = false;
 
-            var hero = HeroController.SilentInstance;
-            if (hero != null)
-            {
-                var tmp = _host.FindUsernameTmpUnder(hero.gameObject);
-                if (tmp != null)
-                    _host.SetUsernameTmpColor(tmp, ColorPresetCatalog.GetVanillaTeamColor(0).ToUnityColor());
-            }
+            SsmpUsernamePatcher.ResetLocalHeroUsernameOnDisconnect(_host);
         }
 
         private void OnServerSettingsChanged(string _) => RefreshAllUsernameVisuals();
@@ -177,6 +170,9 @@ namespace HornetCloakColor.SSMP.Client
         {
             _remoteCloaks.Remove(player.Id);
             _remoteUsernames.Remove(player.Id);
+            _lastAppliedRevision.Remove(player.Id);
+            _tintedRemoteUsernames.Remove(player.Id);
+            _host.RemoveRemoteMapColor(player.Id);
         }
 
         private void OnCosmeticsDeltaCollection(PacketDataCollection<PlayerCosmeticsDeltaPacket> collection)
@@ -191,26 +187,39 @@ namespace HornetCloakColor.SSMP.Client
 
         private void OnCosmeticsSnapshot(CosmeticsSnapshotPacket snapshot)
         {
-            if (snapshot?.Entries == null) return;
+            if (snapshot == null || !snapshot.IsValidVersion || snapshot.Entries == null) return;
             for (var i = 0; i < snapshot.Entries.Count; i++)
                 ApplyIncomingDelta(snapshot.Entries[i]);
         }
 
-        private void ApplyIncomingDelta(PlayerCosmeticsDeltaPacket delta)
+        internal void ApplyIncomingDelta(PlayerCosmeticsDeltaPacket delta)
         {
-            if (delta == null) return;
+            if (delta == null || !delta.IsValidVersion) return;
 
-            if ((delta.Flags & CosmeticsFlags.HasCloak) != 0)
+            // Reject stale retransmitted collection entries or delayed join snapshots.
+            if (delta.Revision != 0
+                && _lastAppliedRevision.TryGetValue(delta.PlayerId, out var lastRev)
+                && delta.Revision <= lastRev)
+            {
+                return;
+            }
+
+            if (delta.Revision != 0)
+                _lastAppliedRevision[delta.PlayerId] = delta.Revision;
+
+            var flags = delta.Flags & CosmeticsFlags.AllKnown;
+
+            if ((flags & CosmeticsFlags.HasCloak) != 0)
             {
                 _remoteCloaks[delta.PlayerId] = delta.Cloak;
                 _host.SetRemoteMapColor(delta.PlayerId, delta.Cloak.Color);
 
                 var player = _api?.ClientManager.GetPlayer(delta.PlayerId);
-                if (player?.PlayerObject != null)
+                if (player != null && player.PlayerObject != null)
                     _host.ApplyRemoteCloak(player.PlayerObject, delta.Cloak, scheduleReapply: true);
             }
 
-            if ((delta.Flags & CosmeticsFlags.HasUsername) != 0)
+            if ((flags & CosmeticsFlags.HasUsername) != 0)
             {
                 if (delta.HasCustomUsernameTint)
                     _remoteUsernames[delta.PlayerId] = delta.UsernameColor;
@@ -223,6 +232,8 @@ namespace HornetCloakColor.SSMP.Client
 
         private void OnServerUsernameColorRules(ServerUsernameColorRulesPacket data)
         {
+            if (data == null || !data.IsValidVersion) return;
+
             _serverCustomUsernameOverridesTeam = data.CustomUsernameColorsOverrideTeamColors;
             RefreshAllUsernameVisuals();
 
@@ -250,6 +261,12 @@ namespace HornetCloakColor.SSMP.Client
 
         internal void RefreshRemoteUsernameVisual(ushort playerId)
         {
+            var hasTint = _remoteUsernames.ContainsKey(playerId);
+            var wasTintedByUs = _tintedRemoteUsernames.Contains(playerId);
+
+            // Do not overwrite another mod's username color (e.g. SSMP.Essentials) if we never tinted this player.
+            if (!hasTint && !wasTintedByUs) return;
+
             if (_api == null) return;
             if (!_api.ClientManager.TryGetPlayer(playerId, out var player) || player == null) return;
 
@@ -261,14 +278,18 @@ namespace HornetCloakColor.SSMP.Client
 
             var teamOrdinal = (int)player.Team;
             _host.SetUsernameTmpColor(tmp, ColorPresetCatalog.GetVanillaTeamColor(teamOrdinal).ToUnityColor());
-            SsmpUsernamePatcher.ApplyRemoteUsername(_host, this, tmp, playerId, teamOrdinal);
+
+            if (hasTint)
+                SsmpUsernamePatcher.ApplyRemoteUsername(_host, this, tmp, playerId, teamOrdinal);
+            else
+                _tintedRemoteUsernames.Remove(playerId);
         }
 
         private void SyncLocalFromHost()
         {
             _localCloak = _host.GetLocalCloakAppearance();
             _localUsernameEnabled = !_host.IsLocalUsernameTintDisabled;
-            _localUsernameColor = _host.GetLocalUsernameRgb();
+            _localUsernameColor = _localUsernameEnabled ? _host.GetLocalUsernameRgb() : CloakColor.Default;
         }
 
         private static bool IsLocalHeroPlayer(IClientPlayer player)

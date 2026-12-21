@@ -11,6 +11,9 @@
     <AnalysisMode>recommended</AnalysisMode>
     <NoWarn>$(NoWarn);MSB3270</NoWarn>
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/</PathMap>
+
+    <HornetCloakColorAssemblyPath Condition="'$(HornetCloakColorAssemblyPath)' == ''">$(MSBuildThisFileDirectory)..\..\bin\$(Configuration)\netstandard2.1\HornetCloakColor.dll</HornetCloakColorAssemblyPath>
+    <HornetCloakColorOutDir Condition="'$(HornetCloakColorOutDir)' == ''">$(MSBuildThisFileDirectory)..\..\bin\$(Configuration)\netstandard2.1\</HornetCloakColorOutDir>
   </PropertyGroup>
 
   <ItemGroup>
@@ -22,12 +25,12 @@
     <ProjectReference Include="..\HornetCloakColor.SSMP.Server\HornetCloakColor.SSMP.Server.csproj" />
 
     <!-- Reference built main DLL to avoid an MSBuild project cycle with HornetCloakColor.csproj. -->
+    <!-- Intentionally NO BepInEx reference: BepInEx's Cecil scanner completely skips this DLL in solo play. -->
     <Reference Include="HornetCloakColor">
-      <HintPath>$(MSBuildThisFileDirectory)..\..\bin\$(Configuration)\netstandard2.1\HornetCloakColor.dll</HintPath>
+      <HintPath>$(HornetCloakColorAssemblyPath)</HintPath>
       <Private>false</Private>
     </Reference>
 
-    <PackageReference Include="BepInEx.Core" Version="5.4.21" IncludeAssets="compile" />
     <PackageReference Include="HarmonyX" Version="2.9.0" IncludeAssets="compile" />
     <PackageReference Include="UnityEngine.Modules" Version="6000.0.50" IncludeAssets="compile" />
     <PackageReference Include="Silksong.GameLibs" Version="*-*" PrivateAssets="all" />
@@ -48,20 +51,17 @@
 
   <Target Name="CheckReferences" BeforeTargets="CoreCompile">
     <Error
-      Condition="!Exists('$(MSBuildThisFileDirectory)..\..\bin\$(Configuration)\netstandard2.1\HornetCloakColor.dll')"
-      Text="Build HornetCloakColor first (HornetCloakColor.dll missing for HornetCloakColor.SSMP.Client reference)." />
+      Condition="!Exists('$(HornetCloakColorAssemblyPath)')"
+      Text="Build HornetCloakColor first (missing '$(HornetCloakColorAssemblyPath)' for HornetCloakColor.SSMP.Client reference)." />
     <Error
       Condition="'$(SSMPDll)' == '' And !Exists('$(SilksongFolder)/BepInEx/plugins/SSMP/SSMP.dll') And !Exists('..\..\..\SSMP\bin\Release\netstandard2.1\SSMP.dll')"
       Text="Unable to locate SSMP.dll for HornetCloakColor.SSMP.Client. Set SSMPDll in SilksongPath.props, install SSMP under BepInEx/plugins/SSMP, or build the SSMP project." />
   </Target>
 
   <Target Name="CopySatellitesNextToMain" AfterTargets="PostBuildEvent">
-    <PropertyGroup>
-      <_MainOut>$(MSBuildThisFileDirectory)..\..\bin\$(Configuration)\netstandard2.1\</_MainOut>
-    </PropertyGroup>
-    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(_MainOut)" SkipUnchangedFiles="true" />
-    <Copy SourceFiles="$(TargetDir)$(TargetName).pdb" DestinationFolder="$(_MainOut)" SkipUnchangedFiles="true" Condition="Exists('$(TargetDir)$(TargetName).pdb')" />
-    <Copy SourceFiles="$(TargetDir)HornetCloakColor.SSMP.Server.dll" DestinationFolder="$(_MainOut)" SkipUnchangedFiles="true" Condition="Exists('$(TargetDir)HornetCloakColor.SSMP.Server.dll')" />
-    <Copy SourceFiles="$(TargetDir)HornetCloakColor.SSMP.Server.pdb" DestinationFolder="$(_MainOut)" SkipUnchangedFiles="true" Condition="Exists('$(TargetDir)HornetCloakColor.SSMP.Server.pdb')" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(HornetCloakColorOutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(TargetDir)$(TargetName).pdb" DestinationFolder="$(HornetCloakColorOutDir)" SkipUnchangedFiles="true" Condition="Exists('$(TargetDir)$(TargetName).pdb')" />
+    <Copy SourceFiles="$(TargetDir)HornetCloakColor.SSMP.Server.dll" DestinationFolder="$(HornetCloakColorOutDir)" SkipUnchangedFiles="true" Condition="Exists('$(TargetDir)HornetCloakColor.SSMP.Server.dll')" />
+    <Copy SourceFiles="$(TargetDir)HornetCloakColor.SSMP.Server.pdb" DestinationFolder="$(HornetCloakColorOutDir)" SkipUnchangedFiles="true" Condition="Exists('$(TargetDir)HornetCloakColor.SSMP.Server.pdb')" />
   </Target>
 </Project>

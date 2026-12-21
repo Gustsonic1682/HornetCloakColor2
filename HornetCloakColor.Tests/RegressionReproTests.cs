@@ -8,9 +8,13 @@ using System.Runtime.Loader;
 using System.Threading;
 using System.Threading.Tasks;
 using BepInEx;
+using HornetCloakColor.Client;
+using HornetCloakColor.Interop;
 using HornetCloakColor.Shared;
 using HornetCloakColor.SSMP.Client;
 using HornetCloakColor.SSMP.Server;
+using SSMP.Api.Client;
+using SSMP.Api.Client.Networking;
 using SSMP.Api.Command.Server;
 using SSMP.Api.Eventing;
 using SSMP.Api.Eventing.ServerEvents;
@@ -182,7 +186,7 @@ namespace HornetCloakColor.Tests
         }
 
         [Fact]
-        public void SatelliteAssemblies_ContainNoBaseUnityPlugin_GuaranteeingZeroSoloBepInExErrors()
+        public void SatelliteAssemblies_ContainNoBaseUnityPlugin_AndClientHasNoBepInExReference()
         {
             var assemblies = new[]
             {
@@ -199,7 +203,115 @@ namespace HornetCloakColor.Tests
                     .ToArray();
 
                 Assert.Empty(plugins);
+
+                var refs = asm.GetReferencedAssemblies();
+                Assert.DoesNotContain(refs, r => (r.Name ?? "").StartsWith("BepInEx", StringComparison.OrdinalIgnoreCase));
             }
+        }
+
+        [Fact]
+        public void ClientSender_AlwaysSendsFullState_SurvivingSsmpLastWriteWinsOverwrite()
+        {
+            // Model SSMP UpdateManager.cs:580: pending single packets overwrite by PacketId within a tick.
+            var pendingSingleByPacketId = new Dictionary<PacketId, IPacketData>();
+            var fakeClientApi = new FakeClientApi(isConnected: true);
+            var fakeSender = new FakeClientNetworkSender(pendingSingleByPacketId);
+            var host = new FakeRuntimeHost();
+
+            var sender = new ClientCosmeticsSender(fakeClientApi, fakeSender, host);
+            var blue = new CloakNetAppearance(new CloakColor(64, 148, 230), 125);
+            var goldName = new CloakColor(232, 190, 64);
+
+            // Simulate two rapid same-tick updates (e.g. cloak change + username sync)
+            sender.TrySendFullLocalState(blue, hasCustomUsernameTint: false, CloakColor.Default);
+            sender.TrySendFullLocalState(blue, hasCustomUsernameTint: true, goldName);
+
+            var queued = Assert.IsType<PlayerCosmeticsDeltaPacket>(pendingSingleByPacketId[PacketId.CosmeticsDelta]);
+            Assert.Equal(CosmeticsFlags.AllKnown, queued.Flags);
+            Assert.Equal(blue, queued.Cloak);
+            Assert.True(queued.HasCustomUsernameTint);
+            Assert.Equal(goldName, queued.UsernameColor);
+        }
+
+        [Fact]
+        public void ClientAddon_DropsStaleRetransmissionsAndUnsupportedVersions()
+        {
+            var host = new FakeRuntimeHost();
+            var addon = new HornetCloakColor.SSMP.Client.ClientAddon(host);
+
+            var red = new CloakNetAppearance(new CloakColor(220, 40, 40), 100);
+            var blue = new CloakNetAppearance(new CloakColor(40, 120, 240), 140);
+
+            // Newer revision 2 (blue) arrives first, then a retransmitted older revision 1 (red) arrives
+            addon.ApplyIncomingDelta(new PlayerCosmeticsDeltaPacket
+            {
+                PlayerId = 7,
+                Revision = 2,
+                Flags = CosmeticsFlags.HasCloak,
+                Cloak = blue,
+            });
+            addon.ApplyIncomingDelta(new PlayerCosmeticsDeltaPacket
+            {
+                PlayerId = 7,
+                Revision = 1,
+                Flags = CosmeticsFlags.HasCloak,
+                Cloak = red,
+            });
+
+            Assert.Equal(blue.Color, addon.GetRemoteMapColorOrDefault(7));
+
+            // Unsupported protocol version must also be ignored
+            addon.ApplyIncomingDelta(new PlayerCosmeticsDeltaPacket
+            {
+                ProtocolVersion = 99,
+                PlayerId = 7,
+                Revision = 3,
+                Flags = CosmeticsFlags.HasCloak,
+                Cloak = red,
+            });
+
+            Assert.Equal(blue.Color, addon.GetRemoteMapColorOrDefault(7));
+        }
+
+        [Fact]
+        public void ServerAddon_RejectsLateDeltasFromDisconnectedPlayersAndInvalidVersions()
+        {
+            var api = new FakeServerApi();
+            var addon = new HornetCloakColor.SSMP.Server.ServerAddon();
+            addon.Initialize(api);
+
+            var p1 = new FakeServerPlayer(1);
+            var p2 = new FakeServerPlayer(2);
+            api.ServerManagerImpl.AddPlayer(p2);
+
+            // Player 1 is NOT in ServerManager.Players (disconnected) -> must not store ghost state
+            api.NetServerImpl.SimulateReceive(
+                PacketId.CosmeticsDelta,
+                senderId: 1,
+                new PlayerCosmeticsDeltaPacket
+                {
+                    Flags = CosmeticsFlags.HasCloak,
+                    Cloak = new CloakNetAppearance(new CloakColor(255, 0, 0), 100),
+                });
+
+            // Invalid protocol version from connected player 2 -> must not store or broadcast
+            api.NetServerImpl.SimulateReceive(
+                PacketId.CosmeticsDelta,
+                senderId: 2,
+                new PlayerCosmeticsDeltaPacket
+                {
+                    ProtocolVersion = 99,
+                    Flags = CosmeticsFlags.HasCloak,
+                    Cloak = new CloakNetAppearance(new CloakColor(0, 255, 0), 100),
+                });
+
+            var p3 = new FakeServerPlayer(3);
+            api.ServerManagerImpl.AddPlayer(p3);
+            api.ServerManagerImpl.FirePlayerConnect(p3);
+
+            Assert.Empty(api.NetServerImpl.Sender.DeliveredSnapshots);
+            Assert.Empty(api.NetServerImpl.Sender.DeliveredDeltaRecipients);
+            _ = p1;
         }
 
         private sealed class HeadlessServerLoadContext : AssemblyLoadContext
@@ -390,6 +502,65 @@ namespace HornetCloakColor.Tests
             public string AuthKey => "";
             public bool IsAuthorized => false;
             public bool HasMapIcon => false;
+        }
+
+        private sealed class FakeClientApi : IClientApi
+        {
+            private readonly FakeNetClient _netClient;
+            public FakeClientApi(bool isConnected) => _netClient = new FakeNetClient(isConnected);
+            public IClientManager ClientManager => null!;
+            public IUiManager UiManager => null!;
+            public INetClient NetClient => _netClient;
+            public global::SSMP.Api.Command.Client.IClientCommandManager CommandManager => null!;
+            public IEventAggregator EventAggregator => null!;
+        }
+
+        private sealed class FakeNetClient : INetClient
+        {
+            public FakeNetClient(bool isConnected) => IsConnected = isConnected;
+            public bool IsConnected { get; }
+            public void Dispose() { }
+            public IClientAddonNetworkSender<TPacketId> GetNetworkSender<TPacketId>(global::SSMP.Api.Client.ClientAddon addon)
+                where TPacketId : Enum => throw new NotSupportedException();
+            public IClientAddonNetworkReceiver<TPacketId> GetNetworkReceiver<TPacketId>(
+                global::SSMP.Api.Client.ClientAddon addon,
+                Func<TPacketId, IPacketData> packetInstantiator) where TPacketId : Enum =>
+                throw new NotSupportedException();
+        }
+
+        private sealed class FakeClientNetworkSender : IClientAddonNetworkSender<PacketId>
+        {
+            private readonly Dictionary<PacketId, IPacketData> _pending;
+            public FakeClientNetworkSender(Dictionary<PacketId, IPacketData> pending) => _pending = pending;
+
+            public void SendSingleData(PacketId packetId, IPacketData packetData) =>
+                _pending[packetId] = packetData;
+
+            public void SendCollectionData<TPacketData>(PacketId packetId, TPacketData packetData)
+                where TPacketData : IPacketData, new() { }
+
+            public void SendChunkData(PacketId packetId, IPacketData packetData) { }
+        }
+
+        private sealed class FakeRuntimeHost : ICloakRuntimeHost
+        {
+            public CloakNetAppearance GetLocalCloakAppearance() => CloakNetAppearance.Default;
+            public bool IsLocalUsernameTintDisabled => true;
+            public CloakColor GetLocalUsernameRgb() => CloakColor.Default;
+            public bool LogMapIconDiagnostics => false;
+            public bool IsPluginLoaded(string pluginGuid) => false;
+            public void ApplyRemoteCloak(UnityEngine.GameObject playerObject, CloakNetAppearance appearance, bool scheduleReapply) { }
+            public void AttachRemoteMapMaskTint(UnityEngine.GameObject iconObject, ushort playerId, CloakColor color) { }
+            public void SetRemoteMapColor(ushort playerId, CloakColor color) { }
+            public void RemoveRemoteMapColor(ushort playerId) { }
+            public void ClearRemoteMapColors() { }
+            public UnityEngine.Component? FindUsernameTmpUnder(UnityEngine.GameObject root) => null;
+            public UnityEngine.Component? FindUsernameTmpOn(UnityEngine.GameObject usernameObject) => null;
+            public void SetUsernameTmpColor(UnityEngine.Component tmp, UnityEngine.Color color) { }
+            public UnityEngine.Color? InvokeLocalUsernameInterop(in UsernameTintContext ctx) => null;
+            public UnityEngine.Color? InvokeRemoteUsernameInterop(in UsernameTintContext ctx) => null;
+            public void LogInfo(string message) { }
+            public void LogWarn(string message) { }
         }
     }
 }

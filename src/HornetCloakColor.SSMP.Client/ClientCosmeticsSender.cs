@@ -9,7 +9,9 @@ namespace HornetCloakColor.SSMP.Client
 {
     /// <summary>
     /// Instance-scoped outbound cosmetics sender for <see cref="ClientAddon"/>.
-    /// Sends unified v2 <see cref="PlayerCosmeticsDeltaPacket"/> payloads.
+    /// Always sends the complete local cosmetics state (<see cref="CosmeticsFlags.AllKnown"/>) because
+    /// SSMP's <c>SendSingleData</c> uses last-write-wins replacement per <see cref="PacketId"/> within a tick
+    /// and discards older reliable resends for the same packet ID.
     /// </summary>
     internal sealed class ClientCosmeticsSender
     {
@@ -27,29 +29,6 @@ namespace HornetCloakColor.SSMP.Client
             _host = host ?? throw new ArgumentNullException(nameof(host));
         }
 
-        internal void TrySendCloakUpdate(CloakNetAppearance appearance)
-        {
-            if (!_api.NetClient.IsConnected) return;
-
-            TrySendDelta(new PlayerCosmeticsDeltaPacket
-            {
-                Flags = CosmeticsFlags.HasCloak,
-                Cloak = appearance,
-            });
-        }
-
-        internal void TrySendUsernameUpdate(bool hasCustomUsernameTint, CloakColor color)
-        {
-            if (!_api.NetClient.IsConnected) return;
-
-            TrySendDelta(new PlayerCosmeticsDeltaPacket
-            {
-                Flags = CosmeticsFlags.HasUsername,
-                HasCustomUsernameTint = hasCustomUsernameTint,
-                UsernameColor = hasCustomUsernameTint ? color : CloakColor.Default,
-            });
-        }
-
         internal void TrySendFullLocalState(
             CloakNetAppearance cloak,
             bool hasCustomUsernameTint,
@@ -57,20 +36,18 @@ namespace HornetCloakColor.SSMP.Client
         {
             if (!_api.NetClient.IsConnected) return;
 
-            TrySendDelta(new PlayerCosmeticsDeltaPacket
-            {
-                Flags = CosmeticsFlags.HasCloak | CosmeticsFlags.HasUsername,
-                Cloak = cloak,
-                HasCustomUsernameTint = hasCustomUsernameTint,
-                UsernameColor = hasCustomUsernameTint ? usernameColor : CloakColor.Default,
-            });
-        }
-
-        private void TrySendDelta(PlayerCosmeticsDeltaPacket packet)
-        {
             try
             {
-                _sender.SendSingleData(PacketId.CosmeticsDelta, packet);
+                _sender.SendSingleData(
+                    PacketId.CosmeticsDelta,
+                    new PlayerCosmeticsDeltaPacket
+                    {
+                        ProtocolVersion = PlayerCosmeticsDeltaPacket.CurrentProtocolVersion,
+                        Flags = CosmeticsFlags.AllKnown,
+                        Cloak = cloak,
+                        HasCustomUsernameTint = hasCustomUsernameTint,
+                        UsernameColor = hasCustomUsernameTint ? usernameColor : CloakColor.Default,
+                    });
             }
             catch (Exception ex)
             {

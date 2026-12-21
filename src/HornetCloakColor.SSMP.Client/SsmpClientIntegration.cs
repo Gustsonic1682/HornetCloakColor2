@@ -1,4 +1,3 @@
-using BepInEx.Bootstrap;
 using HornetCloakColor.Client;
 using HornetCloakColor.Shared;
 
@@ -6,7 +5,7 @@ namespace HornetCloakColor.SSMP.Client
 {
     /// <summary>
     /// Entry point instantiated by <c>SsmpLoader</c> only when SSMP is loaded in BepInEx.
-    /// Intentionally NOT a <c>BaseUnityPlugin</c> so solo players never see a missing-dependency error.
+    /// Intentionally has ZERO BepInEx references so BepInEx skips scanning this assembly in solo play.
     /// </summary>
     public sealed class SsmpClientIntegration : ISsmpIntegration
     {
@@ -24,12 +23,12 @@ namespace HornetCloakColor.SSMP.Client
             global::SSMP.Api.Client.ClientAddon.RegisterAddon(_clientAddon);
             global::SSMP.Api.Server.ServerAddon.RegisterAddon(serverAddon);
 
+            // Optional cosmetic hooks catch errors internally so networking stays fully wired even if a hook fails.
             SsmpMapIconPatcher.Apply(host, _clientAddon);
             SsmpUsernamePatcher.Apply(host, _clientAddon);
 
             host.LogInfo("SSMP detected — multiplayer cloak + username sync enabled.");
-            if (!host.IsLocalUsernameTintDisabled
-                && Chainloader.PluginInfos.ContainsKey(SsmpEssentialsGuid))
+            if (!host.IsLocalUsernameTintDisabled && host.IsPluginLoaded(SsmpEssentialsGuid))
             {
                 host.LogInfo(
                     "SSMP.Essentials is also loaded: if both mods have username colors enabled, " +
@@ -37,11 +36,8 @@ namespace HornetCloakColor.SSMP.Client
             }
         }
 
-        public void OnLocalCloakChanged(CloakNetAppearance appearance) =>
-            _clientAddon?.SetLocalCloak(appearance);
-
-        public void OnLocalUsernameChanged(bool enabled, CloakColor color) =>
-            _clientAddon?.SetLocalUsername(enabled, color);
+        public void SyncLocalCosmetics(CloakNetAppearance cloak, bool usernameEnabled, CloakColor usernameColor) =>
+            _clientAddon?.SyncLocalCosmetics(cloak, usernameEnabled, usernameColor);
 
         public void RefreshLocalUsernameVisual()
         {

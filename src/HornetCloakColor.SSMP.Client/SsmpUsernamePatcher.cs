@@ -12,7 +12,8 @@ namespace HornetCloakColor.SSMP.Client
 {
     /// <summary>
     /// Hooks SSMP's internal <c>PlayerManager.ChangeNameColor</c> so custom username colors layer cleanly
-    /// over SSMP's vanilla team / white colors while respecting server rules and third-party interop.
+    /// over SSMP's vanilla team / white colors while respecting server rules, third-party interop, and
+    /// coexistence with mods like SSMP.Essentials (never overwriting names we did not tint).
     /// </summary>
     internal static class SsmpUsernamePatcher
     {
@@ -21,6 +22,7 @@ namespace HornetCloakColor.SSMP.Client
         private static ICloakRuntimeHost? _host;
         private static ClientAddon? _addon;
         private static bool _applied;
+        private static bool _tintedLocalUsername;
 
         internal static bool IsActive => _applied;
 
@@ -41,16 +43,18 @@ namespace HornetCloakColor.SSMP.Client
             MethodInfo? method = null;
             foreach (var mi in AccessTools.GetDeclaredMethods(playerManagerType))
             {
-                if (mi.Name == "ChangeNameColor" && mi.GetParameters().Length == 2)
-                {
-                    method = mi;
-                    break;
-                }
+                if (mi.Name != "ChangeNameColor") continue;
+                var parms = mi.GetParameters();
+                if (parms.Length != 2) continue;
+                if (!typeof(Component).IsAssignableFrom(parms[0].ParameterType)) continue;
+                if (parms[1].ParameterType != typeof(Team)) continue;
+                method = mi;
+                break;
             }
 
             if (method == null)
             {
-                host.LogWarn("SsmpUsernamePatcher: PlayerManager.ChangeNameColor not found — username tint disabled.");
+                host.LogWarn("SsmpUsernamePatcher: PlayerManager.ChangeNameColor(Component, Team) not found — username tint disabled.");
                 return;
             }
 
@@ -69,17 +73,17 @@ namespace HornetCloakColor.SSMP.Client
         }
 
         /// <summary>
-        /// Uses <c>object</c> for the TMPro parameter so the Harmony postfix binds regardless of
-        /// whether SSMP references <c>TMProOld.TextMeshPro</c> or <c>TMPro.TextMeshPro</c>.
+        /// Uses positional Harmony parameters (<c>__0</c>, <c>__1</c>) and <c>object</c> for TMPro so the
+        /// postfix tolerates TMPro assembly differences and SSMP parameter renames.
         /// </summary>
-        private static void ChangeNameColor_Postfix(object textMeshObject, Team team)
+        private static void ChangeNameColor_Postfix(object __0, Team __1)
         {
             try
             {
                 if (_host == null || _addon == null) return;
-                if (textMeshObject is not Component comp || comp == null) return;
+                if (__0 is not Component comp || comp == null) return;
 
-                var teamOrdinal = (int)team;
+                var teamOrdinal = (int)__1;
                 var hero = HeroController.SilentInstance;
                 if (hero != null && comp.transform.IsChildOf(hero.transform))
                 {
@@ -96,9 +100,27 @@ namespace HornetCloakColor.SSMP.Client
             }
         }
 
+        internal static void ResetLocalHeroUsernameOnDisconnect(ICloakRuntimeHost host)
+        {
+            if (!_tintedLocalUsername) return;
+            _tintedLocalUsername = false;
+
+            var hero = HeroController.SilentInstance;
+            if (hero == null) return;
+
+            var tmp = host.FindUsernameTmpUnder(hero.gameObject);
+            if (tmp != null)
+                host.SetUsernameTmpColor(tmp, ColorPresetCatalog.GetVanillaTeamColor(0).ToUnityColor());
+        }
+
         internal static void RefreshLocalHeroUsername(ICloakRuntimeHost host, ClientAddon addon)
         {
             if (!_applied) return;
+
+            // If disabled and we never tinted the local username, leave other mods (e.g. SSMP.Essentials) untouched.
+            if (host.IsLocalUsernameTintDisabled && !_tintedLocalUsername)
+                return;
+
             var hero = HeroController.SilentInstance;
             if (hero == null) return;
 
@@ -107,6 +129,13 @@ namespace HornetCloakColor.SSMP.Client
 
             var teamOrdinal = addon.LocalPlayerTeamOrdinal;
             host.SetUsernameTmpColor(tmp, ColorPresetCatalog.GetVanillaTeamColor(teamOrdinal).ToUnityColor());
+
+            if (host.IsLocalUsernameTintDisabled)
+            {
+                _tintedLocalUsername = false;
+                return;
+            }
+
             ApplyLocalUsername(host, addon, tmp, teamOrdinal);
         }
 
@@ -130,6 +159,7 @@ namespace HornetCloakColor.SSMP.Client
                 proposed);
             var interop = host.InvokeLocalUsernameInterop(ctx);
             host.SetUsernameTmpColor(tmp, interop ?? proposed);
+            _tintedLocalUsername = true;
         }
 
         internal static void ApplyRemoteUsername(
@@ -154,6 +184,7 @@ namespace HornetCloakColor.SSMP.Client
                 proposed);
             var interop = host.InvokeRemoteUsernameInterop(ctx);
             host.SetUsernameTmpColor(tmp, interop ?? proposed);
+            addon.MarkRemoteUsernameTinted(playerId);
         }
 
         internal static bool ShouldUseCustomUsernameTint(

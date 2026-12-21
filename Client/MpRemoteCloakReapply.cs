@@ -58,9 +58,11 @@ namespace HornetCloakColor.Client
             }
             finally
             {
-                Tracker.Complete(targetId, generation);
-                if (ActiveCoroutines.ContainsKey(targetId) && !Tracker.TryGetCurrent(targetId, generation, out _))
+                if (Tracker.TryGetCurrent(targetId, generation, out _))
+                {
+                    Tracker.Complete(targetId, generation);
                     ActiveCoroutines.Remove(targetId);
+                }
             }
         }
     }

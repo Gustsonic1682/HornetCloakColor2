@@ -43,9 +43,13 @@ namespace HornetCloakColor.SSMP.Server
 
         public void BroadcastDeltaToOthers(
             ushort senderId,
-            PlayerCosmeticsDeltaPacket delta,
+            PlayerCosmeticsDeltaPacket authoritativeDelta,
             IReadOnlyCollection<IServerPlayer> players)
         {
+            var sanitizedFlags = authoritativeDelta.Flags & CosmeticsFlags.AllKnown;
+            if (sanitizedFlags == CosmeticsFlags.None)
+                return;
+
             foreach (var other in players)
             {
                 if (other.Id == senderId) continue;
@@ -56,10 +60,13 @@ namespace HornetCloakColor.SSMP.Server
                     {
                         ProtocolVersion = PlayerCosmeticsDeltaPacket.CurrentProtocolVersion,
                         PlayerId = senderId,
-                        Flags = delta.Flags,
-                        Cloak = delta.Cloak,
-                        HasCustomUsernameTint = delta.HasCustomUsernameTint,
-                        UsernameColor = delta.UsernameColor,
+                        Revision = authoritativeDelta.Revision,
+                        Flags = sanitizedFlags,
+                        Cloak = authoritativeDelta.Cloak,
+                        HasCustomUsernameTint = authoritativeDelta.HasCustomUsernameTint,
+                        UsernameColor = authoritativeDelta.HasCustomUsernameTint
+                            ? authoritativeDelta.UsernameColor
+                            : HornetCloakColor.Shared.CloakColor.Default,
                     },
                     other.Id);
             }

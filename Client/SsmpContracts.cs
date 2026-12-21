@@ -13,10 +13,12 @@ namespace HornetCloakColor.Client
         bool IsLocalUsernameTintDisabled { get; }
         CloakColor GetLocalUsernameRgb();
         bool LogMapIconDiagnostics { get; }
+        bool IsPluginLoaded(string pluginGuid);
 
         void ApplyRemoteCloak(GameObject playerObject, CloakNetAppearance appearance, bool scheduleReapply);
         void AttachRemoteMapMaskTint(GameObject iconObject, ushort playerId, CloakColor color);
         void SetRemoteMapColor(ushort playerId, CloakColor color);
+        void RemoveRemoteMapColor(ushort playerId);
         void ClearRemoteMapColors();
 
         Component? FindUsernameTmpUnder(GameObject root);
@@ -37,8 +39,7 @@ namespace HornetCloakColor.Client
     public interface ISsmpIntegration
     {
         void Initialize(ICloakRuntimeHost host);
-        void OnLocalCloakChanged(CloakNetAppearance appearance);
-        void OnLocalUsernameChanged(bool enabled, CloakColor color);
+        void SyncLocalCosmetics(CloakNetAppearance cloak, bool usernameEnabled, CloakColor usernameColor);
         void RefreshLocalUsernameVisual();
         CloakColor GetRemoteMapColorOrDefault(ushort playerId);
         CloakColor? GetRemoteUsernameTintOrNull(ushort playerId);
