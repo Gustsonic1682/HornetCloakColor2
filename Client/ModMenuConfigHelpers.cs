@@ -25,13 +25,16 @@ namespace HornetCloakColor.Client
     /// </summary>
     internal static class HexColorModMenuElement
     {
+        internal const string ModMenuHexDescription =
+            "6-digit hex color (RRGGBB). Used when preset is Custom.";
+
         internal static bool TryCreateElement(ConfigEntryBase entry, out MenuElement menuElement)
         {
             menuElement = null!;
             if (entry is not ConfigEntry<string> stringEntry)
                 return false;
 
-            var input = new ColorInput(entry.Definition.Key, entry.Description.Description)
+            var input = new ColorInput(entry.LabelName(), ModMenuHexDescription)
             {
                 Format = ColorInput.InputFormat.RGB,
             };

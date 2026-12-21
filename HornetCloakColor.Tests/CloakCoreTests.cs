@@ -218,5 +218,36 @@ namespace HornetCloakColor.Tests
                 HornetCloakColorInterop.ModifyLocalCloakColorBeforeApply -= mod2;
             }
         }
+
+        [Fact]
+        public void RemoteReapplyTracker_SupersedesStaleGenerations()
+        {
+            var tracker = new RemoteReapplyTracker();
+            var older = new CloakNetAppearance(new CloakColor(255, 0, 0), 100);
+            var newer = new CloakNetAppearance(new CloakColor(0, 255, 0), 150);
+
+            var g1 = tracker.Register(targetId: 99, older);
+            var g2 = tracker.Register(targetId: 99, newer);
+
+            Assert.True(g2 > g1);
+            Assert.False(tracker.TryGetCurrent(99, g1, out _));
+            Assert.True(tracker.TryGetCurrent(99, g2, out var resolved));
+            Assert.Equal(newer, resolved);
+
+            // Completing the stale generation must NOT evict the active newer generation.
+            tracker.Complete(99, g1);
+            Assert.True(tracker.TryGetCurrent(99, g2, out resolved));
+            Assert.Equal(newer, resolved);
+
+            tracker.Complete(99, g2);
+            Assert.False(tracker.TryGetCurrent(99, g2, out _));
+        }
+
+        [Fact]
+        public void ModMenuHexDescription_MatchesColorInputValidation()
+        {
+            Assert.DoesNotContain("#", HexColorModMenuElement.ModMenuHexDescription);
+            Assert.DoesNotContain("r,g,b", HexColorModMenuElement.ModMenuHexDescription);
+        }
     }
 }

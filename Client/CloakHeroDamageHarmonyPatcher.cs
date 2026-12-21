@@ -69,6 +69,24 @@ namespace HornetCloakColor.Client
                     "Cloak may briefly lose tint after special damage.");
             }
 
+            // Optional 1.1.33404+ (Sea of Sorrow) hazard damage helpers; silently skipped on older game builds.
+            string[] optionalDamageMethods = { "TakeSaltDamage", "TakeChompDamage", "TakeRushingWaterDamage" };
+            foreach (var optName in optionalDamageMethods)
+            {
+                foreach (var method in heroType.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    if (method.Name != optName || method.IsAbstract)
+                        continue;
+
+                    harmony.Patch(
+                        method,
+                        postfix: new HarmonyMethod(
+                            AccessTools.Method(typeof(CloakHeroDamageHarmonyPatcher), nameof(AfterHeroHealthEvent))));
+                    Log.Info($"HornetCloakColor: patched HeroController.{method.Name} for post-damage cloak refresh.");
+                    any = true;
+                }
+            }
+
             if (!any)
             {
                 Log.Warn(
