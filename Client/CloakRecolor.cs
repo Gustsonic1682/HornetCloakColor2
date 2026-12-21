@@ -42,8 +42,8 @@ namespace HornetCloakColor.Client
         /// </summary>
         private float? _textureSaturationBoostOverride;
 
-        /// <summary>Original sprite shader per renderer before we swapped in the cloak shader.</summary>
-        private readonly Dictionary<MeshRenderer, Shader> _originalShaderByRenderer = new();
+        /// <summary>Per-player reusable material clone pool (prevents native Material leaks on atlas swaps).</summary>
+        private readonly CloakMaterialPool<Material> _materialPool = new();
 
         private readonly List<MeshRenderer> _meshCache = new();
         private readonly List<MeshRenderer> _meshScratch = new();
@@ -90,7 +90,7 @@ namespace HornetCloakColor.Client
                 sprite,
                 Color,
                 UseCloakShader,
-                _originalShaderByRenderer,
+                _materialPool,
                 _textureSaturationBoostOverride);
         }
 
@@ -118,6 +118,13 @@ namespace HornetCloakColor.Client
         {
             ActiveInstances.Remove(this);
             TeardownPreDrawTintHooksIfIdle();
+        }
+
+        private void OnDestroy()
+        {
+            ActiveInstances.Remove(this);
+            TeardownPreDrawTintHooksIfIdle();
+            _materialPool.DestroyAll(CloakMaterialApplier.DestroyMaterial, CloakMaterialApplier.IsMaterialAlive);
         }
 
         private static void EnsurePreDrawTintHooks()
@@ -199,7 +206,7 @@ namespace HornetCloakColor.Client
                     continue;
                 }
 
-                CloakMaterialApplier.PruneDestroyed(recolor._originalShaderByRenderer);
+                recolor._materialPool.PruneDead(CloakMaterialApplier.IsMaterialAlive, CloakMaterialApplier.DestroyMaterial);
                 recolor.ApplyToCachedMeshRenderersCore();
             }
         }
@@ -217,7 +224,7 @@ namespace HornetCloakColor.Client
 
         private void LateUpdate()
         {
-            CloakMaterialApplier.PruneDestroyed(_originalShaderByRenderer);
+            _materialPool.PruneDead(CloakMaterialApplier.IsMaterialAlive, CloakMaterialApplier.DestroyMaterial);
             MaybeRefreshMeshCache();
             ApplyToCachedMeshRenderersCore();
         }
@@ -299,7 +306,7 @@ namespace HornetCloakColor.Client
                 CloakMaterialApplier.ResolveTk2dSprite(mr),
                 Color,
                 UseCloakShader,
-                _originalShaderByRenderer,
+                _materialPool,
                 _textureSaturationBoostOverride);
         }
 
@@ -321,7 +328,7 @@ namespace HornetCloakColor.Client
                     sprite: null,
                     Color,
                     UseCloakShader,
-                    _originalShaderByRenderer,
+                    _materialPool,
                     _textureSaturationBoostOverride);
             }
         }

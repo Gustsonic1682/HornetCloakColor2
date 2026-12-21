@@ -51,8 +51,8 @@ namespace HornetCloakColor.Client
     {
         public static CloakSceneScanner? Instance { get; private set; }
 
-        /// <summary>Slow rescan interval so newly spawned (post-scene-load) masked sprites get picked up.</summary>
-        private const float RescanIntervalSec = 2.0f;
+        /// <summary>Slow backstop rescan interval (active-only); scene changes run a full scan immediately.</summary>
+        private const float RescanIntervalSec = 10.0f;
 
         /// <summary>
         /// Per-frame budget for the discovery walk. The coroutine yields (defers to the next frame)
@@ -63,7 +63,7 @@ namespace HornetCloakColor.Client
         private const double RebuildBudgetMs = 1.5;
 
         private CloakColor _color = CloakColor.Default;
-        private readonly Dictionary<MeshRenderer, Shader> _originalShaderByRenderer = new();
+        private readonly CloakMaterialPool<Material> _materialPool = new();
 
         private readonly HashSet<int> _loggedTextureIds = new();
         private readonly HashSet<int> _loggedRendererIds = new();
@@ -74,6 +74,7 @@ namespace HornetCloakColor.Client
         private readonly HashSet<MeshRenderer> _eligibleSet = new();
 
         private bool _eligibleCacheDirty = true;
+        private bool _includeInactiveOnNextScan = true;
         private float _nextRescanTime;
         private Coroutine? _rebuildCo;
 
@@ -116,13 +117,20 @@ namespace HornetCloakColor.Client
             SceneManager.activeSceneChanged -= OnActiveSceneChanged;
         }
 
+        private void OnDestroy()
+        {
+            _materialPool.DestroyAll(CloakMaterialApplier.DestroyMaterial, CloakMaterialApplier.IsMaterialAlive);
+        }
+
         private void OnActiveSceneChanged(Scene from, Scene to)
         {
             // Material/renderer instances from the previous scene are gone; everything keyed by
             // them is stale. Mark the cache dirty (will trigger a fresh budgeted rebuild) and
             // drop applier memo so freshly-loaded scene renderers take the slow path on first sight.
             _eligibleCacheDirty = true;
+            _includeInactiveOnNextScan = true;
             CloakMaterialApplier.InvalidateAll();
+            _materialPool.DestroyAll(CloakMaterialApplier.DestroyMaterial, CloakMaterialApplier.IsMaterialAlive);
 
             // Cancel any in-flight rebuild from the previous scene; its results would be stale.
             // The next LateUpdate restarts the coroutine against the new scene.
@@ -136,18 +144,21 @@ namespace HornetCloakColor.Client
             _eligibleCache.Clear();
             _eligibleSet.Clear();
             _eligibleSprite.Clear();
+            _loggedRendererIds.Clear();
         }
 
         private void LateUpdate()
         {
-            CloakMaterialApplier.PruneDestroyed(_originalShaderByRenderer);
+            _materialPool.PruneDead(CloakMaterialApplier.IsMaterialAlive, CloakMaterialApplier.DestroyMaterial);
 
             var now = Time.realtimeSinceStartup;
             if (_rebuildCo == null && (_eligibleCacheDirty || now >= _nextRescanTime))
             {
+                var includeInactive = _includeInactiveOnNextScan;
                 _eligibleCacheDirty = false;
+                _includeInactiveOnNextScan = false;
                 _nextRescanTime = now + RescanIntervalSec;
-                _rebuildCo = StartCoroutine(RebuildEligibleCacheCo());
+                _rebuildCo = StartCoroutine(RebuildEligibleCacheCo(includeInactive));
             }
 
             ApplyEligibleCache();
@@ -219,7 +230,7 @@ namespace HornetCloakColor.Client
                     sprite,
                     Instance._color,
                     useCloakShader: true,
-                    Instance._originalShaderByRenderer);
+                    Instance._materialPool);
                 return;
             }
 
@@ -321,7 +332,7 @@ namespace HornetCloakColor.Client
                 sprite,
                 _color,
                 useCloakShader: true,
-                _originalShaderByRenderer);
+                _materialPool);
         }
 
         /// <summary>
@@ -353,14 +364,16 @@ namespace HornetCloakColor.Client
         /// happens via destroyed-null detection in <see cref="ApplyEligibleCache"/> and via
         /// <see cref="OnActiveSceneChanged"/>'s scene-wide cache reset.
         /// </summary>
-        private IEnumerator RebuildEligibleCacheCo()
+        private IEnumerator RebuildEligibleCacheCo(bool includeInactive)
         {
             var sw = Stopwatch.StartNew();
 
             // SpriteRenderer masks are rare and often appear as pre-existing scene objects
-            // (e.g. diving-bell bench-grab). Scan them first so Texture2D-masked sprites don't
-            // wait behind the larger tk2d discovery pass.
-            var spriteRenderers = FindObjectsByType<SpriteRenderer>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            // (e.g. diving-bell bench-grab). Scan inactive SpriteRenderers only on scene load;
+            // periodic backstop scans stay active-only so pooled/UI objects don't hitch every cycle.
+            var spriteRenderers = FindObjectsByType<SpriteRenderer>(
+                includeInactive ? FindObjectsInactive.Include : FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
             if (spriteRenderers != null)
             {
                 foreach (var spriteRenderer in spriteRenderers)
@@ -424,7 +437,7 @@ namespace HornetCloakColor.Client
                     sprite,
                     _color,
                     useCloakShader: true,
-                    _originalShaderByRenderer);
+                    _materialPool);
             }
         }
 

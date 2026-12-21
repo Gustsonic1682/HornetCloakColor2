@@ -2,21 +2,19 @@ using System;
 using System.Collections.Generic;
 using HornetCloakColor.Shared;
 using UnityEngine;
-using HornetCloakColor;
 
 namespace HornetCloakColor.Client
 {
     /// <summary>
     /// Shared per-renderer "apply cloak shader / properties / vertex tint" logic. Used by
     /// both <see cref="CloakRecolor"/> (per-player hierarchy) and <see cref="CloakSceneScanner"/>
-    /// (scene-wide mask pass). Each caller owns its own dictionary mapping renderer to original
-    /// shader so we can restore correctly when the cloak shader is unavailable or no mask exists.
+    /// (scene-wide mask pass).
     ///
     /// <para>
-    /// Apply memoizes per-Material state (shader, mask texture, color, mode) so steady-state
-    /// frames skip the SetTexture / SetFloat block entirely. tk2d may replace a renderer's
-    /// <c>sharedMaterial</c> with a new vanilla material mid-animation; that shows up as a
-    /// new instance ID and trips the slow path so the cloak shader gets reapplied.
+    /// Uses a caller-owned <see cref="CloakMaterialPool{TMat}"/> instead of <c>renderer.material</c>
+    /// so tk2d animation atlas swaps (<c>atlas0 ↔ atlas1 ↔ atlas2 ↔ atlas3</c>) reuse pooled material
+    /// clones instead of leaking a new native <see cref="Material"/> on every swap. Unmasked renderers
+    /// and <see cref="CloakColor.Default"/> never clone materials and retain their vanilla shaders.
     /// </para>
     /// </summary>
     internal static class CloakMaterialApplier
@@ -24,9 +22,10 @@ namespace HornetCloakColor.Client
         private enum AppliedMode : byte
         {
             None = 0,
-            CloakApplied,        // cloak shader bound + mask bound + tint pushed
-            NoMaskRestored,      // useCloakShader=true but no mask on disk → original shader kept
-            VertexTinted,        // useCloakShader=false → original shader + vertex tint
+            CloakApplied,        // pooled cloak-shader clone bound + mask + tint pushed
+            NoMaskRestored,      // useCloakShader=true but no mask on disk -> original vanilla sharedMaterial kept
+            VanillaDefault,      // CloakColor.Default (#FFFFFF) -> original vanilla sharedMaterial kept
+            VertexTinted,        // useCloakShader=false -> pooled vertex-tint clone bound
         }
 
         private readonly struct AppliedState
@@ -47,35 +46,22 @@ namespace HornetCloakColor.Client
         }
 
         /// <summary>
-        /// Per-renderer memoization: renderer.GetInstanceID() → last applied state. The state's
+        /// Per-renderer memoization: renderer.GetInstanceID() -> last applied state. The state's
         /// <c>SharedMatInstanceId</c> is the instance ID of <c>renderer.sharedMaterial</c> after we
         /// finished work; when tk2d swaps the renderer's material mid-animation the IDs diverge
-        /// and we rerun the slow path.
+        /// and we rerun the slow path (reusing the cached clone from <see cref="CloakMaterialPool{TMat}"/>).
         /// </summary>
         private static readonly Dictionary<int, AppliedState> AppliedByRenderer = new();
+        private static readonly List<MeshRenderer> SubtreeInvalidateScratch = new();
 
-        /// <summary>
-        /// Drop all memoized per-renderer state. Forces the next <see cref="Apply"/> to take the
-        /// slow path. Call after mask reloads, scene transitions, or anything that may rebind
-        /// textures or shaders out from under us.
-        /// </summary>
         public static void InvalidateAll() => AppliedByRenderer.Clear();
 
-        /// <summary>
-        /// Drop memoization for one renderer (e.g. after tk2d rebuilds materials mid-animation).
-        /// </summary>
         public static void InvalidateRenderer(MeshRenderer? renderer)
         {
             if (renderer == null) return;
             AppliedByRenderer.Remove(renderer.GetInstanceID());
         }
 
-        private static readonly List<MeshRenderer> SubtreeInvalidateScratch = new();
-
-        /// <summary>
-        /// Clears memoized apply state for every <see cref="MeshRenderer"/> under <paramref name="root"/>
-        /// so the next apply pass rebinds shaders/masks after tk2d rebuilds hierarchy or materials.
-        /// </summary>
         public static void InvalidateSubtree(Transform? root)
         {
             if (root == null) return;
@@ -93,7 +79,7 @@ namespace HornetCloakColor.Client
         /// tk2d usually puts <see cref="tk2dBaseSprite"/> on the same GameObject as the <see cref="MeshRenderer"/>.
         /// Some attack prefabs put the mesh on one child and the sprite on the parent or a <b>sibling</b> child;
         /// <see cref="UnityEngine.Component.GetComponentInParent{T}"/> alone does not see siblings, so we walk the
-        /// parent’s other children here. Mask lookup needs that sprite’s <see cref="tk2dBaseSprite.Collection"/>.
+        /// parent's other children here. Mask lookup needs that sprite's <see cref="tk2dBaseSprite.Collection"/>.
         /// </summary>
         internal static tk2dBaseSprite? ResolveTk2dSprite(MeshRenderer renderer)
         {
@@ -126,7 +112,7 @@ namespace HornetCloakColor.Client
             tk2dBaseSprite? sprite,
             CloakColor color,
             bool useCloakShader,
-            Dictionary<MeshRenderer, Shader> originalShaderByRenderer,
+            CloakMaterialPool<Material> materialPool,
             float? textureSaturationBoostOverride = null)
         {
             if (renderer == null) return;
@@ -144,13 +130,16 @@ namespace HornetCloakColor.Client
             var hasCloakShader = useCloakShader && CloakShaderManager.Shader != null;
             var effectiveSatBoost = textureSaturationBoostOverride ?? GetTextureSaturationBoost();
 
-            // Fast path: same Material instance + same intent + same color → nothing changed.
-            // Do not permanently skip for NoMaskRestored until the mask lookup cache records a
-            // definitive absence for this texture + collection key (see CloakMaskManager composite cache).
+            // Fast path: same Material instance + same intent + same color -> nothing changed.
             if (AppliedByRenderer.TryGetValue(rendererId, out var prev)
                 && prev.SharedMatInstanceId == sharedMatId)
             {
-                if (hasCloakShader)
+                if (color.Equals(CloakColor.Default))
+                {
+                    if (prev.Mode == AppliedMode.VanillaDefault)
+                        return;
+                }
+                else if (hasCloakShader)
                 {
                     if (prev.Mode == AppliedMode.CloakApplied
                         && prev.Color.Equals(color)
@@ -171,55 +160,109 @@ namespace HornetCloakColor.Client
                 }
             }
 
+            // Identify whether sharedCheck is already one of our pooled clones or a vanilla material.
+            var isPooledClone = materialPool.TryGetSourceMaterial(sharedCheck, out var sourceMat);
+            if (!isPooledClone || sourceMat == null)
+                sourceMat = sharedCheck;
+
+            // Default (#FFFFFF) = untinted: restore the original vanilla sharedMaterial with zero cloning
+            // so vanilla ColorFlash features (BLACKTHREAD, CAN_LERP_AMBIENT, etc.) stay 100% intact.
+            if (color.Equals(CloakColor.Default))
+            {
+                if (isPooledClone && sourceMat != null && !ReferenceEquals(renderer.sharedMaterial, sourceMat))
+                    renderer.sharedMaterial = sourceMat;
+
+                var restored = renderer.sharedMaterial;
+                if (restored != null)
+                    AppliedByRenderer[rendererId] = new AppliedState(restored.GetInstanceID(), CloakColor.Default, AppliedMode.VanillaDefault);
+                return;
+            }
+
             sprite ??= ResolveTk2dSprite(renderer);
 
-            // Do not call SetPropertyBlock(null): our Harmony postfix runs immediately after tk2d
-            // UpdateColors/BuildMesh, which push flash/damage tints via MPB for Sprites/Default-ColorFlash.
-            // Clearing here gutted dash-attack and hit-flash visuals while the mesh still used that shader
-            // for a frame, and removed data CloakHueShift-compatible blocks may still need at draw.
-
-            // .material clones once and returns the per-renderer instance on subsequent calls,
-            // so this is cheap once the renderer has been touched.
-            var mat = renderer.material;
-            if (mat == null) return;
-
-            // tk2d often assigns atlas/mainTexture after Awake / across frames; never cache
-            // "no mask" while the material still has no texture binding.
-            if (hasCloakShader && mat.mainTexture == null)
+            // Check texture & mask BEFORE creating or mutating any cloned material so unmasked
+            // renderers (slash VFX, sparks, glows) never clone materials or break batching.
+            var sourceTex = sourceMat.mainTexture;
+            if (hasCloakShader && sourceTex == null)
             {
                 AppliedByRenderer.Remove(rendererId);
                 return;
             }
 
-            AppliedMode finalMode;
-            CloakColor finalColor = color;
-
+            Texture2D? mask = null;
+            var hasMask = false;
             if (hasCloakShader)
             {
                 var collectionName = sprite?.Collection != null ? sprite.Collection.name : null;
-                if (!CloakMaskManager.TryGetMaskForMainTexture(mat.mainTexture, collectionName, out var mask, mat.name))
-                {
-                    RestoreOriginalShader(renderer, mat, originalShaderByRenderer);
-                    finalMode = AppliedMode.NoMaskRestored;
-                    finalColor = default;
-                }
-                else
-                {
-                    EnsureCloakShader(renderer, mat, originalShaderByRenderer);
-                    ApplyCloakShaderProperties(mat, color, mask, effectiveSatBoost);
-                    finalMode = AppliedMode.CloakApplied;
-                }
-            }
-            else
-            {
-                RestoreOriginalShader(renderer, mat, originalShaderByRenderer);
-                ApplyVertexTint(mat, sprite, color);
-                finalMode = AppliedMode.VertexTinted;
+                hasMask = CloakMaskManager.TryGetMaskForMainTexture(sourceTex, collectionName, out mask, sourceMat.name);
             }
 
-            // After Apply, renderer.sharedMaterial == the cloned per-renderer Material; cache its
-            // instance ID so subsequent frames hit the fast path until tk2d (or anything else)
-            // swaps a different material onto the renderer.
+            var intent = CloakMaterialPool<Material>.DecideIntent(color, hasCloakShader, hasMask);
+            AppliedMode finalMode;
+            CloakColor finalColor = color;
+
+            switch (intent)
+            {
+                case CloakApplyIntent.RestoreVanilla:
+                {
+                    if (isPooledClone && sourceMat != null && !ReferenceEquals(renderer.sharedMaterial, sourceMat))
+                        renderer.sharedMaterial = sourceMat;
+                    finalMode = AppliedMode.NoMaskRestored;
+                    finalColor = default;
+                    break;
+                }
+
+                case CloakApplyIntent.ApplyCloakShader:
+                {
+                    var cloakShader = CloakShaderManager.Shader!;
+                    var maskId = mask != null ? mask.GetInstanceID() : 0;
+                    var clone = materialPool.GetOrCreateClone(
+                        sourceMat,
+                        maskId,
+                        CreateCloakMaterialClone,
+                        IsMaterialAlive);
+
+                    if (clone.shader != cloakShader)
+                        clone.shader = cloakShader;
+
+                    // Keep texture synced in case Patchwork/Stitchwork updated sourceMat.mainTexture.
+                    if (sourceTex != null && clone.mainTexture != sourceTex)
+                        clone.mainTexture = sourceTex;
+
+                    ApplyCloakShaderProperties(clone, color, mask!, effectiveSatBoost);
+
+                    if (!ReferenceEquals(renderer.sharedMaterial, clone))
+                        renderer.sharedMaterial = clone;
+
+                    finalMode = AppliedMode.CloakApplied;
+                    break;
+                }
+
+                default:
+                {
+                    // Vertex tint fallback when no shader bundle is embedded.
+                    const int vertexTintKey = -1;
+                    var clone = materialPool.GetOrCreateClone(
+                        sourceMat,
+                        vertexTintKey,
+                        CreateCloakMaterialClone,
+                        IsMaterialAlive);
+
+                    if (sourceMat.shader != null && clone.shader != sourceMat.shader)
+                        clone.shader = sourceMat.shader;
+                    if (sourceTex != null && clone.mainTexture != sourceTex)
+                        clone.mainTexture = sourceTex;
+
+                    ApplyVertexTint(clone, sprite, color);
+
+                    if (!ReferenceEquals(renderer.sharedMaterial, clone))
+                        renderer.sharedMaterial = clone;
+
+                    finalMode = AppliedMode.VertexTinted;
+                    break;
+                }
+            }
+
             var finalSharedMat = renderer.sharedMaterial;
             if (finalSharedMat != null)
             {
@@ -228,35 +271,22 @@ namespace HornetCloakColor.Client
             }
         }
 
-        private static void EnsureCloakShader(
-            MeshRenderer renderer,
-            Material mat,
-            Dictionary<MeshRenderer, Shader> map)
+        private static Material CreateCloakMaterialClone(Material source)
         {
-            var cloakShader = CloakShaderManager.Shader!;
-            if (mat.shader == cloakShader) return;
-
-            if (!map.ContainsKey(renderer))
-                map[renderer] = mat.shader;
-
-            // Swapping the shader on a Sprite material can null the texture binding on
-            // some Unity versions; preserve and restore it.
-            var tex = mat.mainTexture;
-            mat.shader = cloakShader;
-            if (tex != null) mat.mainTexture = tex;
+            var clone = new Material(source)
+            {
+                // Preserve first token (e.g. "atlas0") so Patchwork MaterialSpritesheetStem keeps working.
+                name = $"{source.name} (CloakRecolor)",
+            };
+            return clone;
         }
 
-        private static void RestoreOriginalShader(
-            MeshRenderer renderer,
-            Material mat,
-            Dictionary<MeshRenderer, Shader> map)
-        {
-            if (!map.TryGetValue(renderer, out var orig) || orig == null) return;
-            if (mat.shader == orig) return;
+        internal static bool IsMaterialAlive(Material mat) => mat != null;
 
-            var tex = mat.mainTexture;
-            mat.shader = orig;
-            if (tex != null) mat.mainTexture = tex;
+        internal static void DestroyMaterial(Material mat)
+        {
+            if (mat != null)
+                UnityEngine.Object.Destroy(mat);
         }
 
         internal static void ApplyCloakShaderProperties(Material mat, CloakColor color, Texture2D mask, float satBoost)
@@ -266,8 +296,6 @@ namespace HornetCloakColor.Client
 
             if (color.Equals(CloakColor.Default))
             {
-                // White preset = "no tint": disable the recolor pass and let the vanilla
-                // texture show through (prevents the cloak going off-white/grey).
                 mat.SetFloat(CloakShaderManager.StrengthId, 0f);
                 mat.SetTexture(CloakShaderManager.CloakMaskTexId, mask);
                 return;
@@ -330,18 +358,6 @@ namespace HornetCloakColor.Client
             mat.color = unityColor;
             if (sprite != null && Tk2dSpriteVertexColorsSafeToMutate(sprite))
                 sprite.color = unityColor;
-        }
-
-        public static void PruneDestroyed(Dictionary<MeshRenderer, Shader> map)
-        {
-            if (map.Count == 0) return;
-            List<MeshRenderer>? dead = null;
-            foreach (var key in map.Keys)
-            {
-                if (!key) (dead ??= new List<MeshRenderer>()).Add(key!);
-            }
-            if (dead == null) return;
-            foreach (var d in dead) map.Remove(d);
         }
     }
 }

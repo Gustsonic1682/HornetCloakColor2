@@ -18,7 +18,8 @@ namespace HornetCloakColor.Client
         private static CloakColor _color = CloakColor.Default;
 
         private SpriteRenderer? _renderer;
-        private Shader? _originalShader;
+        private Material? _originalMaterial;
+        private Material? _clonedMaterial;
         private int _lastSpriteId;
         private int _lastMaterialId;
         private CloakColor _lastColor;
@@ -113,6 +114,12 @@ namespace HornetCloakColor.Client
         private void OnDestroy()
         {
             Instances.Remove(this);
+            Restore();
+            if (_clonedMaterial != null)
+            {
+                Destroy(_clonedMaterial);
+                _clonedMaterial = null;
+            }
         }
 
         private void LateUpdate()
@@ -148,11 +155,13 @@ namespace HornetCloakColor.Client
                 && Mathf.Approximately(_lastTextureSatBoost, satBoost))
                 return;
 
-            if (!CloakMaskManager.TryGetTexture2DMask(sprite.texture, sprite.name, out var mask))
+            if (_color.Equals(CloakColor.Default)
+                || !CloakMaskManager.TryGetTexture2DMask(sprite.texture, sprite.name, out var mask))
             {
                 Restore();
+                var currentShared = renderer.sharedMaterial;
                 _lastSpriteId = spriteId;
-                _lastMaterialId = materialId;
+                _lastMaterialId = currentShared != null ? currentShared.GetInstanceID() : materialId;
                 _lastColor = _color;
                 return;
             }
@@ -160,21 +169,31 @@ namespace HornetCloakColor.Client
             var shader = CloakShaderManager.Shader;
             if (shader == null) return;
 
-            var mat = renderer.material;
-            if (mat == null) return;
+            var sourceMat = ReferenceEquals(shared, _clonedMaterial) && _originalMaterial != null
+                ? _originalMaterial
+                : shared;
+            _originalMaterial = sourceMat;
 
-            if (_originalShader == null && mat.shader != shader)
-                _originalShader = mat.shader;
+            if (_clonedMaterial == null)
+            {
+                _clonedMaterial = new Material(sourceMat)
+                {
+                    name = $"{sourceMat.name} (CloakSpriteRecolor)",
+                };
+            }
 
             var tex = sprite.texture;
-            mat.shader = shader;
-            if (tex != null) mat.mainTexture = tex;
+            if (_clonedMaterial.shader != shader)
+                _clonedMaterial.shader = shader;
+            if (tex != null && _clonedMaterial.mainTexture != tex)
+                _clonedMaterial.mainTexture = tex;
 
-            CloakMaterialApplier.ApplyCloakShaderProperties(mat, _color, mask, satBoost);
+            CloakMaterialApplier.ApplyCloakShaderProperties(_clonedMaterial, _color, mask, satBoost);
+            if (!ReferenceEquals(renderer.sharedMaterial, _clonedMaterial))
+                renderer.sharedMaterial = _clonedMaterial;
 
-            var finalShared = renderer.sharedMaterial;
             _lastSpriteId = spriteId;
-            _lastMaterialId = finalShared != null ? finalShared.GetInstanceID() : materialId;
+            _lastMaterialId = _clonedMaterial.GetInstanceID();
             _lastColor = _color;
             _lastTextureSatBoost = satBoost;
             _applied = true;
@@ -182,12 +201,9 @@ namespace HornetCloakColor.Client
 
         private void Restore()
         {
-            if (!_applied || _renderer == null || _originalShader == null) return;
-            var mat = _renderer.material;
-            if (mat == null) return;
-            var tex = _renderer.sprite != null ? _renderer.sprite.texture : mat.mainTexture;
-            mat.shader = _originalShader;
-            if (tex != null) mat.mainTexture = tex;
+            if (!_applied || _renderer == null) return;
+            if (_originalMaterial != null && ReferenceEquals(_renderer.sharedMaterial, _clonedMaterial))
+                _renderer.sharedMaterial = _originalMaterial;
             _applied = false;
         }
     }
