@@ -134,7 +134,7 @@ namespace HornetCloakColor.Tests
 
             Assert.Equal(2, decoded.Entries.Count);
             Assert.Contains(decoded.Entries, e => e.PlayerId == 1 && e.Cloak.Color == new CloakColor(220, 56, 72) && e.HasCustomUsernameTint);
-            Assert.Contains(decoded.Entries, e => e.PlayerId == 2 && e.Cloak.Color == new CloakColor(64, 148, 230) && (e.Flags & CosmeticsFlags.HasUsername) == 0);
+            Assert.Contains(decoded.Entries, e => e.PlayerId == 2 && e.Cloak.Color == new CloakColor(64, 148, 230) && (e.Flags & CosmeticsFlags.HasUsername) != 0 && !e.HasCustomUsernameTint);
         }
 
         [Fact]

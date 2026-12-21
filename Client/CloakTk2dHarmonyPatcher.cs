@@ -56,7 +56,7 @@ namespace HornetCloakColor.Client
             }
             else
             {
-                Log.Warn("HornetCloakColor: no tk2d methods were patched — falling back to LateUpdate/pre-render safety pass.");
+                Log.Warn("CloakTk2dHarmonyPatcher: no tk2d methods were patched — hero LateUpdate/pre-render and scene-load scans remain active.");
             }
         }
 
@@ -166,9 +166,15 @@ namespace HornetCloakColor.Client
             if (__instance == null)
                 return;
 
-            HarmonySafe.Run(
-                () => RouteSprite(__instance),
-                $"CloakTk2dHarmonyPatcher: postfix threw on '{__instance.name}'");
+            // Inline try/catch avoids per-call closure allocation on hot UpdateMaterial/UpdateColors paths.
+            try
+            {
+                RouteSprite(__instance);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"CloakTk2dHarmonyPatcher: postfix threw on '{__instance.name}': {ex.Message}");
+            }
         }
 
         private static void RouteSprite(tk2dBaseSprite sprite)

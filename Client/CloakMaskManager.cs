@@ -11,18 +11,14 @@ namespace HornetCloakColor.Client
     /// <summary>
     /// Startup-indexed, R8 GPU-only cloak mask loader and cache.
     /// <list type="bullet">
-    ///   <item>Scans <c>CloakMasks/</c> once at startup via <see cref="MaskIndex"/> — zero <c>File.Exists</c> I/O in hot render hooks.</item>
-    ///   <item>Decodes mask PNGs into 1-byte-per-pixel <see cref="TextureFormat.R8"/> with <c>makeNoLongerReadable: true</c> (~8x memory reduction vs readable RGBA32).</item>
-    ///   <item>Keeps resident Hornet/crest/tool masks warm across rooms and evicts transient scene/boss masks on scene unload.</item>
+    ///   <item>Scans <c>CloakMasks/</c> once at plugin startup via <see cref="MaskIndex"/> — zero <c>File.Exists</c> I/O in hot hooks.</item>
+    ///   <item>Decodes mask PNGs into 1-byte-per-pixel <see cref="TextureFormat.R8"/> with <c>makeNoLongerReadable: true</c> (~8x memory reduction).</item>
+    ///   <item>Tracks a scene-change generation stamp so <see cref="EvictTransientMasks"/> only evicts non-resident masks
+    ///         not used in the newly active scene, and assigns stable pool keys per canonical path so reloaded masks reuse material clones.</item>
     /// </list>
     /// </summary>
     internal static class CloakMaskManager
     {
-        /// <summary>
-        /// Value-type cache key avoiding per-lookup string allocations. Includes optional
-        /// <see cref="MaterialStem"/> so Patchwork nameless RenderTextures do not share negative-cache
-        /// entries across differing material stems.
-        /// </summary>
         internal readonly struct MaskCacheKey : IEquatable<MaskCacheKey>
         {
             public readonly int TextureInstanceId;
@@ -63,6 +59,9 @@ namespace HornetCloakColor.Client
         private static readonly Dictionary<string, Texture2D> ByMaskFilePath = new(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<MaskCacheKey, Texture2D?> ByTextureCollectionKey = new();
         private static readonly Dictionary<string, Texture2D?> ByTexture2DMaskName = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, int> LastUsedSceneGenByPath = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, int> StablePoolKeyByPath = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<int, int> StablePoolKeyByTextureId = new();
         private static readonly HashSet<MaskCacheKey> MaskDiagLoggedCompositeKeys = new();
         private static readonly HashSet<string> DumpedOriginalPaths = new(StringComparer.OrdinalIgnoreCase);
         private static readonly HashSet<string> DumpedTemplatePaths = new(StringComparer.OrdinalIgnoreCase);
@@ -70,6 +69,8 @@ namespace HornetCloakColor.Client
         private static string? _pluginDir;
         private static MaskIndex? _maskIndex;
         private static Texture2D? _blackWeight1x1;
+        private static int _sceneGeneration = 1;
+        private static int _nextStablePoolKey = 1;
 
         private static string PluginDir
         {
@@ -95,6 +96,34 @@ namespace HornetCloakColor.Client
                 }
                 return _maskIndex;
             }
+        }
+
+        /// <summary>Eagerly builds the startup <see cref="MaskIndex"/> during plugin <c>Awake</c>.</summary>
+        internal static void InitializeIndex() => _ = Index;
+
+        /// <summary>Advances the scene generation so newly loaded masks are never evicted by the previous room's unload.</summary>
+        internal static void OnActiveSceneChanged() => _sceneGeneration++;
+
+        /// <summary>
+        /// Stable per-file-path pool key for <see cref="CloakMaterialPool{TMat}"/> so a transient mask
+        /// reloaded after eviction reuses the existing material clone instead of allocating a new one.
+        /// </summary>
+        internal static int GetStableMaskPoolKey(Texture2D? mask)
+        {
+            if (mask == null) return 0;
+            return StablePoolKeyByTextureId.TryGetValue(mask.GetInstanceID(), out var stableKey)
+                ? stableKey
+                : mask.GetInstanceID();
+        }
+
+        private static void RegisterStablePoolKey(string path, Texture2D tex)
+        {
+            if (!StablePoolKeyByPath.TryGetValue(path, out var key))
+            {
+                key = _nextStablePoolKey++;
+                StablePoolKeyByPath[path] = key;
+            }
+            StablePoolKeyByTextureId[tex.GetInstanceID()] = key;
         }
 
         /// <summary>R=0 fallback mask so the tint shader leaves pixels unchanged when no real mask exists.</summary>
@@ -132,68 +161,57 @@ namespace HornetCloakColor.Client
         internal static bool MatchesTexture2DFamily(string? value) =>
             Index.MatchesTexture2DFamily(value);
 
-        /// <summary>Drop all cached masks and rebuild the disk index (e.g. after palette reload).</summary>
-        public static void OnPaletteReloaded()
-        {
-            var destroyed = new HashSet<Texture2D>();
-            foreach (var tex in ByMaskFilePath.Values)
-            {
-                if (tex != null && tex != _blackWeight1x1 && destroyed.Add(tex))
-                    UnityEngine.Object.Destroy(tex);
-            }
-
-            foreach (var tex in ByTexture2DMaskName.Values)
-            {
-                if (tex != null && tex != _blackWeight1x1 && destroyed.Add(tex))
-                    UnityEngine.Object.Destroy(tex);
-            }
-
-            ByMaskFilePath.Clear();
-            ByTextureCollectionKey.Clear();
-            ByTexture2DMaskName.Clear();
-            DumpedOriginalPaths.Clear();
-            DumpedTemplatePaths.Clear();
-            MaskDiagLoggedCompositeKeys.Clear();
-            _maskIndex = null;
-
-            CloakMaterialApplier.InvalidateAll();
-            CloakSpriteRendererTint.InvalidateAll();
-        }
-
         /// <summary>
-        /// Evicts non-resident (room/boss/cutscene) tk2d masks and standalone Texture2D masks on scene unload
-        /// to keep VRAM bounded, while retaining core Hornet/crest/tool masks warm across rooms.
+        /// Evicts non-resident (room/boss/cutscene) tk2d masks and standalone Texture2D masks that were NOT
+        /// referenced in the current scene generation, keeping VRAM bounded without thrashing newly loaded rooms.
         /// </summary>
         internal static void EvictTransientMasks()
         {
             var evictedTextures = new HashSet<Texture2D>();
-            List<string>? pathsToRemove = null;
+            List<string>? tk2dPathsToRemove = null;
 
             foreach (var kvp in ByMaskFilePath)
             {
                 var folder = Path.GetFileName(Path.GetDirectoryName(kvp.Key));
                 if (MaskIndex.IsResidentCollection(folder))
                     continue;
+                if (LastUsedSceneGenByPath.TryGetValue(kvp.Key, out var usedGen) && usedGen >= _sceneGeneration)
+                    continue;
 
-                (pathsToRemove ??= new List<string>()).Add(kvp.Key);
+                (tk2dPathsToRemove ??= new List<string>()).Add(kvp.Key);
                 if (kvp.Value != null && kvp.Value != _blackWeight1x1)
                     evictedTextures.Add(kvp.Value);
             }
 
-            if (pathsToRemove != null)
+            if (tk2dPathsToRemove != null)
             {
-                for (var i = 0; i < pathsToRemove.Count; i++)
-                    ByMaskFilePath.Remove(pathsToRemove[i]);
+                for (var i = 0; i < tk2dPathsToRemove.Count; i++)
+                {
+                    ByMaskFilePath.Remove(tk2dPathsToRemove[i]);
+                    LastUsedSceneGenByPath.Remove(tk2dPathsToRemove[i]);
+                }
             }
 
-            foreach (var tex in ByTexture2DMaskName.Values)
+            List<string>? t2dPathsToRemove = null;
+            foreach (var kvp in ByTexture2DMaskName)
             {
-                if (tex != null && tex != _blackWeight1x1)
-                    evictedTextures.Add(tex);
-            }
-            ByTexture2DMaskName.Clear();
+                if (LastUsedSceneGenByPath.TryGetValue(kvp.Key, out var usedGen) && usedGen >= _sceneGeneration)
+                    continue;
 
-            // Prune composite cache entries referencing evicted textures or non-resident negative hits.
+                (t2dPathsToRemove ??= new List<string>()).Add(kvp.Key);
+                if (kvp.Value != null && kvp.Value != _blackWeight1x1)
+                    evictedTextures.Add(kvp.Value);
+            }
+
+            if (t2dPathsToRemove != null)
+            {
+                for (var i = 0; i < t2dPathsToRemove.Count; i++)
+                {
+                    ByTexture2DMaskName.Remove(t2dPathsToRemove[i]);
+                    LastUsedSceneGenByPath.Remove(t2dPathsToRemove[i]);
+                }
+            }
+
             List<MaskCacheKey>? keysToRemove = null;
             foreach (var kvp in ByTextureCollectionKey)
             {
@@ -211,7 +229,10 @@ namespace HornetCloakColor.Client
             }
 
             foreach (var tex in evictedTextures)
+            {
+                StablePoolKeyByTextureId.Remove(tex.GetInstanceID());
                 UnityEngine.Object.Destroy(tex);
+            }
 
             if (evictedTextures.Count > 0)
             {
@@ -219,13 +240,13 @@ namespace HornetCloakColor.Client
                 CloakSpriteRendererTint.InvalidateAll();
 
                 if (CloakDebugConfig.DebugLogging)
-                    Log.Info($"[CloakMasks] Evicted {evictedTextures.Count} transient mask texture(s) on scene unload.");
+                    Log.Info($"[CloakMasks] Evicted {evictedTextures.Count} stale transient mask texture(s).");
             }
         }
 
         /// <summary>
         /// SpriteRenderer fallback masks under <c>CloakMasks/Texture2D/&lt;texture-or-sprite&gt;.png</c>.
-        /// Zero runtime <c>File.Exists</c> calls — backed by startup <see cref="MaskIndex"/>.
+        /// Validates texture dimensions on both cache hits and fresh loads.
         /// </summary>
         public static bool TryGetTexture2DMask(Texture? texture, string? spriteName, out Texture2D mask)
         {
@@ -258,6 +279,10 @@ namespace HornetCloakColor.Client
             if (ByTexture2DMaskName.TryGetValue(path, out var cached))
             {
                 if (cached == null) return false;
+                if (texture != null && (cached.width != texture.width || cached.height != texture.height))
+                    return false;
+
+                LastUsedSceneGenByPath[path] = _sceneGeneration;
                 mask = cached;
                 return true;
             }
@@ -269,20 +294,20 @@ namespace HornetCloakColor.Client
                 return false;
             }
 
-            if (texture != null && (maskTex.width != texture.width || maskTex.height != texture.height))
-            {
-                Log.Warn($"[CloakMasks] '{path}' size {maskTex.width}x{maskTex.height} does not match texture " +
-                         $"'{texture.name}' ({texture.width}x{texture.height}). Ignoring this SpriteRenderer mask.");
-                UnityEngine.Object.Destroy(maskTex);
-                ByTexture2DMaskName[path] = null;
-                return false;
-            }
-
             var stem = Path.GetFileNameWithoutExtension(path);
             maskTex.wrapMode = TextureWrapMode.Clamp;
             maskTex.filterMode = FilterMode.Bilinear;
             maskTex.name = $"CloakMask:Texture2D/{stem}";
+            RegisterStablePoolKey(path, maskTex);
             ByTexture2DMaskName[path] = maskTex;
+            LastUsedSceneGenByPath[path] = _sceneGeneration;
+
+            if (texture != null && (maskTex.width != texture.width || maskTex.height != texture.height))
+            {
+                Log.Warn($"[CloakMasks] '{path}' size {maskTex.width}x{maskTex.height} does not match texture " +
+                         $"'{texture.name}' ({texture.width}x{texture.height}). Ignoring for this binding.");
+                return false;
+            }
 
             if (texture != null && CloakDebugConfig.DumpDiscoveredTextures
                 && CloakDebugConfig.ShouldAutoDumpMissingMask(textureName ?? spriteName))
@@ -295,8 +320,8 @@ namespace HornetCloakColor.Client
         }
 
         /// <summary>
-        /// Returns an R8 linear <see cref="Texture2D"/> mask for <paramref name="mainTex"/> if one is indexed.
-        /// Missing or invalid masks return <c>false</c> with zero filesystem probes.
+        /// Returns an R8 linear <see cref="Texture2D"/> mask for <paramref name="mainTex"/> if one is indexed
+        /// and matches the atlas dimensions. Missing or invalid masks return <c>false</c> with zero filesystem probes.
         /// </summary>
         public static bool TryGetMaskForMainTexture(
             Texture? mainTex,
@@ -338,6 +363,9 @@ namespace HornetCloakColor.Client
                     return false;
                 }
 
+                if (cachedById.width != mainTex.width || cachedById.height != mainTex.height)
+                    return false;
+
                 mask = cachedById;
                 return true;
             }
@@ -363,26 +391,27 @@ namespace HornetCloakColor.Client
 
             if (ByMaskFilePath.TryGetValue(resolvedPath, out var alreadyLoaded) && alreadyLoaded != null)
             {
+                LastUsedSceneGenByPath[resolvedPath] = _sceneGeneration;
+                if (alreadyLoaded.width != mainTex.width || alreadyLoaded.height != mainTex.height)
+                {
+                    Log.Warn($"[CloakMasks] '{resolvedPath}' size {alreadyLoaded.width}x{alreadyLoaded.height} does not match atlas " +
+                             $"'{mainTex.name}' ({mainTex.width}x{mainTex.height}). Ignoring for this binding.");
+                    ByTextureCollectionKey[compositeKey] = null;
+                    return false;
+                }
+
                 ByTextureCollectionKey[compositeKey] = alreadyLoaded;
                 mask = alreadyLoaded;
                 return true;
             }
 
             var maskTex = LoadMaskFromDisk(resolvedPath);
-            if (maskTex != null && (maskTex.width != mainTex.width || maskTex.height != mainTex.height))
-            {
-                Log.Warn($"[CloakMasks] '{resolvedPath}' size {maskTex.width}x{maskTex.height} does not match atlas " +
-                         $"'{mainTex.name}' ({mainTex.width}x{mainTex.height}). Ignoring this mask.");
-                UnityEngine.Object.Destroy(maskTex);
-                maskTex = null;
-            }
-
             if (maskTex == null)
             {
                 ByTextureCollectionKey[compositeKey] = null;
                 if (logDetail)
                 {
-                    Log.Info($"[CloakMasksDiag] RESULT: failed/rejected load for '{resolvedPath}'");
+                    Log.Info($"[CloakMasksDiag] RESULT: failed load for '{resolvedPath}'");
                     FinishMaskDiag();
                 }
 
@@ -395,7 +424,19 @@ namespace HornetCloakColor.Client
             var loadedStem = Path.GetFileNameWithoutExtension(resolvedPath) ?? texName;
             maskTex.name = $"CloakMask:{folderStem}/{loadedStem}";
 
+            RegisterStablePoolKey(resolvedPath, maskTex);
             ByMaskFilePath[resolvedPath] = maskTex;
+            LastUsedSceneGenByPath[resolvedPath] = _sceneGeneration;
+
+            if (maskTex.width != mainTex.width || maskTex.height != mainTex.height)
+            {
+                Log.Warn($"[CloakMasks] '{resolvedPath}' size {maskTex.width}x{maskTex.height} does not match atlas " +
+                         $"'{mainTex.name}' ({mainTex.width}x{mainTex.height}). Ignoring for this binding.");
+                ByTextureCollectionKey[compositeKey] = null;
+                if (logDetail) FinishMaskDiag();
+                return false;
+            }
+
             ByTextureCollectionKey[compositeKey] = maskTex;
 
             if (CloakDebugConfig.DumpDiscoveredTextures)
@@ -447,11 +488,6 @@ namespace HornetCloakColor.Client
                 $"[CloakMasks] allowlistSweep: scanned {texes.Length} Texture2D(s); matched={matched}; skipped={skipped}; wrote={dumped}.");
         }
 
-        /// <summary>
-        /// Decodes a mask PNG into a non-readable 1-byte-per-pixel <see cref="TextureFormat.R8"/> texture
-        /// (8x smaller than readable RGBA32 because only the R channel is sampled and the CPU copy is freed).
-        /// Falls back safely to non-readable RGBA32/decoded format if the GPU does not support R8.
-        /// </summary>
         private static Texture2D? LoadMaskFromDisk(string path)
         {
             try
@@ -464,13 +500,7 @@ namespace HornetCloakColor.Client
                     return null;
                 }
 
-                if (decoded.format == TextureFormat.R8)
-                {
-                    decoded.Apply(updateMipmaps: false, makeNoLongerReadable: true);
-                    return decoded;
-                }
-
-                if (!SystemInfo.SupportsTextureFormat(TextureFormat.R8))
+                if (decoded.format == TextureFormat.R8 || !SystemInfo.SupportsTextureFormat(TextureFormat.R8))
                 {
                     decoded.Apply(updateMipmaps: false, makeNoLongerReadable: true);
                     return decoded;

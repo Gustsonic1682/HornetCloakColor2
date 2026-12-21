@@ -93,11 +93,16 @@ namespace HornetCloakColor.SSMP.Server
             if (_api == null || _sender == null)
                 return;
 
-            // Reject late deltas from players who already disconnected so ghost entries never linger.
-            if (!_api.ServerManager.TryGetPlayer(senderId, out _))
+            // Atomically validate connected membership, drop stale client sequences, and assign authoritative server revision.
+            if (!_store.TryApplyDelta(
+                    senderId,
+                    data,
+                    out var authoritative,
+                    id => _api.ServerManager.TryGetPlayer(id, out _)))
+            {
                 return;
+            }
 
-            var authoritative = _store.ApplyDelta(senderId, data);
             _sender.BroadcastDeltaToOthers(senderId, authoritative, _api.ServerManager.Players);
         }
 

@@ -216,10 +216,10 @@ namespace HornetCloakColor.Client
                 case CloakApplyIntent.ApplyCloakShader:
                 {
                     var cloakShader = CloakShaderManager.Shader!;
-                    var maskId = mask != null ? mask.GetInstanceID() : 0;
+                    var maskKey = CloakMaskManager.GetStableMaskPoolKey(mask);
                     var clone = materialPool.GetOrCreateClone(
                         sourceMat,
-                        maskId,
+                        maskKey,
                         CreateCloakMaterialClone,
                         IsMaterialAlive);
 

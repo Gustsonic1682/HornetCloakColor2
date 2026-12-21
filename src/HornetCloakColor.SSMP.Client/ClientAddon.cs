@@ -75,6 +75,7 @@ namespace HornetCloakColor.SSMP.Client
             clientApi.ClientManager.ConnectEvent += OnConnected;
             clientApi.ClientManager.DisconnectEvent += OnDisconnected;
             clientApi.ClientManager.PlayerEnterSceneEvent += OnPlayerEnterScene;
+            clientApi.ClientManager.PlayerLeaveSceneEvent += OnPlayerLeaveScene;
             clientApi.ClientManager.PlayerDisconnectEvent += OnPlayerDisconnect;
             clientApi.ClientManager.ServerSettings.ChangeEvent += OnServerSettingsChanged;
 
@@ -133,6 +134,7 @@ namespace HornetCloakColor.SSMP.Client
         private void OnConnected()
         {
             _pushedAfterServerReady = false;
+            _sender?.ResetSequence();
             SyncLocalFromHost();
             _sender?.TrySendFullLocalState(_localCloak, _localUsernameEnabled, _localUsernameColor);
         }
@@ -154,20 +156,43 @@ namespace HornetCloakColor.SSMP.Client
 
         private void OnPlayerEnterScene(IClientPlayer player)
         {
-            if (_remoteCloaks.TryGetValue(player.Id, out var appearance) && player.PlayerObject != null)
+            var isLocal = IsLocalHeroPlayer(player);
+
+            if (HasLiveSceneBody(player))
             {
-                _host.ApplyRemoteCloak(
-                    player.PlayerObject,
-                    appearance,
-                    scheduleReapply: !IsLocalHeroPlayer(player));
+                if (_remoteCloaks.TryGetValue(player.Id, out var appearance))
+                {
+                    _host.ApplyRemoteCloak(
+                        player.PlayerObject!,
+                        appearance,
+                        scheduleReapply: !isLocal);
+                }
+                else if (!isLocal)
+                {
+                    // SSMP recycles pooled PlayerContainer/PlayerObject bodies across players; reset to Default
+                    // so a player with no cached cosmetics never inherits the previous occupant's cloak.
+                    _host.CancelRemoteCloakReapply(player.PlayerObject!);
+                    _host.ApplyRemoteCloak(player.PlayerObject!, CloakNetAppearance.Default, scheduleReapply: false);
+                }
             }
 
-            if (!IsLocalHeroPlayer(player))
+            if (!isLocal)
                 RefreshRemoteUsernameVisual(player.Id);
+        }
+
+        private void OnPlayerLeaveScene(IClientPlayer player)
+        {
+            if (player == null) return;
+            if (player.PlayerObject != null && !IsLocalHeroPlayer(player))
+                _host.CancelRemoteCloakReapply(player.PlayerObject);
         }
 
         private void OnPlayerDisconnect(IClientPlayer player)
         {
+            if (player == null) return;
+            if (player.PlayerObject != null && !IsLocalHeroPlayer(player))
+                _host.CancelRemoteCloakReapply(player.PlayerObject);
+
             _remoteCloaks.Remove(player.Id);
             _remoteUsernames.Remove(player.Id);
             _lastAppliedRevision.Remove(player.Id);
@@ -215,8 +240,8 @@ namespace HornetCloakColor.SSMP.Client
                 _host.SetRemoteMapColor(delta.PlayerId, delta.Cloak.Color);
 
                 var player = _api?.ClientManager.GetPlayer(delta.PlayerId);
-                if (player != null && player.PlayerObject != null)
-                    _host.ApplyRemoteCloak(player.PlayerObject, delta.Cloak, scheduleReapply: true);
+                if (HasLiveSceneBody(player) && !IsLocalHeroPlayer(player!))
+                    _host.ApplyRemoteCloak(player!.PlayerObject!, delta.Cloak, scheduleReapply: true);
             }
 
             if ((flags & CosmeticsFlags.HasUsername) != 0)
@@ -291,6 +316,12 @@ namespace HornetCloakColor.SSMP.Client
             _localUsernameEnabled = !_host.IsLocalUsernameTintDisabled;
             _localUsernameColor = _localUsernameEnabled ? _host.GetLocalUsernameRgb() : CloakColor.Default;
         }
+
+        private static bool HasLiveSceneBody(IClientPlayer? player) =>
+            player != null
+            && player.IsInLocalScene
+            && player.PlayerContainer != null
+            && player.PlayerObject != null;
 
         private static bool IsLocalHeroPlayer(IClientPlayer player)
         {

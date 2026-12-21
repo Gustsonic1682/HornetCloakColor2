@@ -85,7 +85,8 @@ namespace HornetCloakColor.Client
 
             EnsureMeshRendererTracked(meshRenderer);
 
-            CloakMaterialApplier.InvalidateRenderer(meshRenderer);
+            // CloakMaterialApplier's fast path detects sharedMaterial ID changes directly without needing
+            // forced invalidation on every UpdateColors/damage flash tick.
             CloakMaterialApplier.Apply(
                 meshRenderer,
                 sprite,
@@ -277,26 +278,6 @@ namespace HornetCloakColor.Client
 
             if (_meshCacheSet.Add(meshRenderer))
                 _meshCache.Add(meshRenderer);
-        }
-
-        /// <summary>
-        /// Same-frame tint when a hero <see cref="MeshRenderer"/> is spawned or enabled after <see cref="LateUpdate"/>
-        /// (e.g. Witch dash stab meshes). Uses <see cref="CloakMaterialApplier.ResolveTk2dSprite"/> for mask collection.
-        /// </summary>
-        internal void RefreshMeshRendererNow(MeshRenderer mr)
-        {
-            if (mr == null || IsUnderSsmpUsernameObject(mr.transform))
-                return;
-
-            EnsureMeshRendererTracked(mr);
-            CloakMaterialApplier.InvalidateRenderer(mr);
-            CloakMaterialApplier.Apply(
-                mr,
-                CloakMaterialApplier.ResolveTk2dSprite(mr),
-                Color,
-                UseCloakShader,
-                _materialPool,
-                _textureSaturationBoostOverride);
         }
 
         private void ApplyToCachedMeshRenderersCore()

@@ -251,6 +251,13 @@ namespace HornetCloakColor.Tests
             high.Dispose();
             var afterDispose = HornetCloakColorInterop.ApplyCloakColorModifiers(new CloakColor(1, 2, 3));
             Assert.Equal(new CloakColor(11, 2, 3), afterDispose);
+
+            // A throwing third-party modifier must be isolated without breaking subsequent modifiers.
+            using var throwing = HornetCloakColorInterop.RegisterCloakModifier(
+                priority: 1,
+                _ => throw new InvalidOperationException("broken third-party mod"));
+            var resilient = HornetCloakColorInterop.ApplyCloakColorModifiers(new CloakColor(1, 2, 3));
+            Assert.Equal(new CloakColor(11, 2, 3), resilient);
         }
 
         [Fact]
@@ -269,6 +276,11 @@ namespace HornetCloakColor.Tests
                 userCfg.UsernameTintChanged += () => userEvents++;
 
                 Assert.Equal(CloakPreset.Default, cloakCfg.PresetChoice.Value);
+                // Reformatting the existing default custom color (C83C3C == #C83C3C) must NOT flip preset to Custom.
+                cloakCfg.CustomHex.Value = "c83c3c";
+                Assert.Equal(CloakPreset.Default, cloakCfg.PresetChoice.Value);
+                cloakEvents = 0;
+
                 cloakCfg.CustomHex.Value = "#112233";
 
                 Assert.Equal(CloakPreset.Custom, cloakCfg.PresetChoice.Value);

@@ -31,7 +31,10 @@ namespace HornetCloakColor
             Instance = this;
             LogSource = Logger;
 
-            CloakDebugConfig.Bind(Config);
+            // Bind [Debug] to a separate cfg file because Silksong.ModMenu renders all entries on plugin.Config.
+            var debugConfigPath = System.IO.Path.Combine(Paths.ConfigPath, "hornet.cloak.color.debug.cfg");
+            CloakDebugConfig.Bind(new BepInEx.Configuration.ConfigFile(debugConfigPath, saveOnInit: true));
+            CloakMaskManager.InitializeIndex();
             CloakSpritesheetOverlay.EnsureCreated();
 
             var sweepDelays = CloakDebugConfig.MissingMaskDumpAllowlistSweepDelaysSec;
@@ -137,6 +140,9 @@ namespace HornetCloakColor
             if (scheduleReapply)
                 MpRemoteCloakReapply.Schedule(playerObject, appearance);
         }
+
+        public void CancelRemoteCloakReapply(GameObject playerObject) =>
+            MpRemoteCloakReapply.Cancel(playerObject);
 
         public void AttachRemoteMapMaskTint(GameObject iconObject, ushort playerId, CloakColor color)
         {

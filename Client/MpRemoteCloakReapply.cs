@@ -35,6 +35,23 @@ namespace HornetCloakColor.Client
             ActiveCoroutines[id] = co;
         }
 
+        internal static void Cancel(GameObject? playerObject)
+        {
+            if (playerObject == null) return;
+            var id = playerObject.GetInstanceID();
+            var plugin = HornetCloakColorPlugin.Instance;
+
+            if (ActiveCoroutines.TryGetValue(id, out var existing))
+            {
+                if (existing != null && plugin != null)
+                    plugin.StopCoroutine(existing);
+                ActiveCoroutines.Remove(id);
+            }
+
+            // Bump generation so any racing step immediately exits.
+            Tracker.Register(id, CloakNetAppearance.Default);
+        }
+
         private static IEnumerator ReapplyRoutine(GameObject playerObject, int targetId, int generation)
         {
             try

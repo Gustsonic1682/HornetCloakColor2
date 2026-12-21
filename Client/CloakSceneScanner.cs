@@ -87,9 +87,8 @@ namespace HornetCloakColor.Client
 
         private void OnActiveSceneChanged(Scene from, Scene to)
         {
+            CloakMaskManager.OnActiveSceneChanged();
             _pendingSceneScan = true;
-            CloakMaterialApplier.InvalidateAll();
-            _materialPool.DestroyAll(CloakMaterialApplier.DestroyMaterial, CloakMaterialApplier.IsMaterialAlive);
 
             if (_scanCo != null)
             {
@@ -97,9 +96,21 @@ namespace HornetCloakColor.Client
                 _scanCo = null;
             }
 
-            _eligibleCache.Clear();
-            _eligibleSet.Clear();
-            _eligibleSprite.Clear();
+            // Preserve surviving renderers already enrolled during additive scene load (e.g. new room Awake)
+            // instead of destroying their pooled clones; prune only dead renderers and dead source materials.
+            for (var i = _eligibleCache.Count - 1; i >= 0; i--)
+            {
+                var renderer = _eligibleCache[i];
+                if (renderer == null)
+                {
+                    _eligibleCache.RemoveAt(i);
+                    _eligibleSet.Remove(renderer!);
+                    _eligibleSprite.Remove(renderer!);
+                }
+            }
+
+            _materialPool.PruneDead(CloakMaterialApplier.IsMaterialAlive, CloakMaterialApplier.DestroyMaterial);
+            CloakMaterialApplier.InvalidateAll();
             _loggedRendererIds.Clear();
         }
 

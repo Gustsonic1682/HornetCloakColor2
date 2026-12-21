@@ -126,6 +126,8 @@
     <!-- Guard Thunderstore releases so a missing shader bundle or SSMP DLL can never ship silently. -->
     <Error Condition="'$(CanPackThunderstore)' == 'true' And (!Exists('Resources/windows/cloakshader.bundle') Or !Exists('Resources/linux/cloakshader.bundle') Or !Exists('Resources/mac/cloakshader.bundle'))"
            Text="Cannot pack Thunderstore release: missing one or more platform shader bundles under Resources/{windows,linux,mac}/cloakshader.bundle." />
+    <Error Condition="'$(CanPackThunderstore)' == 'true' And '$(_HasSsmpDll)' != 'true'"
+           Text="Cannot pack Thunderstore release: SSMP.dll was not available to build fresh SSMP satellite DLLs." />
     <Error Condition="'$(CanPackThunderstore)' == 'true' And (!Exists('$(TargetDir)HornetCloakColor.Protocol.dll') Or !Exists('$(TargetDir)HornetCloakColor.SSMP.Server.dll') Or !Exists('$(TargetDir)HornetCloakColor.SSMP.Client.dll'))"
            Text="Cannot pack Thunderstore release: missing one or more required DLLs (Protocol, SSMP.Server, SSMP.Client) in '$(TargetDir)'." />
 

@@ -227,10 +227,60 @@ namespace HornetCloakColor.Tests
             sender.TrySendFullLocalState(blue, hasCustomUsernameTint: true, goldName);
 
             var queued = Assert.IsType<PlayerCosmeticsDeltaPacket>(pendingSingleByPacketId[PacketId.CosmeticsDelta]);
+            Assert.Equal((uint)2, queued.Revision);
             Assert.Equal(CosmeticsFlags.AllKnown, queued.Flags);
             Assert.Equal(blue, queued.Cloak);
             Assert.True(queued.HasCustomUsernameTint);
             Assert.Equal(goldName, queued.UsernameColor);
+
+            sender.ResetSequence();
+            sender.TrySendFullLocalState(blue, hasCustomUsernameTint: true, goldName);
+            var afterReset = Assert.IsType<PlayerCosmeticsDeltaPacket>(pendingSingleByPacketId[PacketId.CosmeticsDelta]);
+            Assert.Equal((uint)1, afterReset.Revision);
+        }
+
+        [Fact]
+        public void PlayerCosmeticsStore_RejectsStaleClientSequences_PreservesMonotonicRevisions_AndIncludesUsernameResetInSnapshots()
+        {
+            var store = new PlayerCosmeticsStore();
+            var red = new CloakNetAppearance(new CloakColor(220, 40, 40), 100);
+            var blue = new CloakNetAppearance(new CloakColor(40, 120, 240), 140);
+
+            // Newer client seq 2 (blue, username disabled) arrives first
+            Assert.True(store.TryApplyDelta(5, new PlayerCosmeticsDeltaPacket
+            {
+                Revision = 2,
+                Flags = CosmeticsFlags.AllKnown,
+                Cloak = blue,
+                HasCustomUsernameTint = false,
+            }, out var revA));
+
+            // Delayed retransmitted client seq 1 (red, username enabled) arrives late -> MUST BE REJECTED
+            Assert.False(store.TryApplyDelta(5, new PlayerCosmeticsDeltaPacket
+            {
+                Revision = 1,
+                Flags = CosmeticsFlags.AllKnown,
+                Cloak = red,
+                HasCustomUsernameTint = true,
+                UsernameColor = new CloakColor(255, 255, 0),
+            }, out _));
+
+            // Snapshot must retain blue AND explicitly include HasUsername=true with HasCustomUsernameTint=false
+            var snap = store.BuildSnapshotExcluding(recipientId: 99);
+            var entry = Assert.Single(snap.Entries);
+            Assert.Equal(blue, entry.Cloak);
+            Assert.Equal(CosmeticsFlags.AllKnown, entry.Flags);
+            Assert.False(entry.HasCustomUsernameTint);
+
+            // Reused player ID after disconnect must get a strictly higher store-wide server revision
+            store.RemovePlayer(5);
+            Assert.True(store.TryApplyDelta(5, new PlayerCosmeticsDeltaPacket
+            {
+                Revision = 1,
+                Flags = CosmeticsFlags.AllKnown,
+                Cloak = red,
+            }, out var revB));
+            Assert.True(revB.Revision > revA.Revision);
         }
 
         [Fact]
@@ -550,6 +600,7 @@ namespace HornetCloakColor.Tests
             public bool LogMapIconDiagnostics => false;
             public bool IsPluginLoaded(string pluginGuid) => false;
             public void ApplyRemoteCloak(UnityEngine.GameObject playerObject, CloakNetAppearance appearance, bool scheduleReapply) { }
+            public void CancelRemoteCloakReapply(UnityEngine.GameObject playerObject) { }
             public void AttachRemoteMapMaskTint(UnityEngine.GameObject iconObject, ushort playerId, CloakColor color) { }
             public void SetRemoteMapColor(ushort playerId, CloakColor color) { }
             public void RemoveRemoteMapColor(ushort playerId) { }

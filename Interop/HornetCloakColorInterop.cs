@@ -136,14 +136,32 @@ namespace HornetCloakColor.Interop
             if (snapshot != null)
             {
                 for (var i = 0; i < snapshot.Length; i++)
-                    c = snapshot[i](c);
+                {
+                    try
+                    {
+                        c = snapshot[i](c);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"HornetCloakColorInterop: cloak modifier threw ({ex.GetType().Name}: {ex.Message}).");
+                    }
+                }
             }
 
             var legacy = ModifyLocalCloakColorBeforeApply;
             if (legacy != null)
             {
                 foreach (var handler in legacy.GetInvocationList())
-                    c = ((Func<CloakColor, CloakColor>)handler)(c);
+                {
+                    try
+                    {
+                        c = ((Func<CloakColor, CloakColor>)handler)(c);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"HornetCloakColorInterop: legacy cloak modifier threw ({ex.GetType().Name}: {ex.Message}).");
+                    }
+                }
             }
 
             return c;
@@ -174,8 +192,15 @@ namespace HornetCloakColor.Interop
             {
                 for (var i = 0; i < snapshot.Length; i++)
                 {
-                    var r = snapshot[i](ctx);
-                    if (r.HasValue) return r;
+                    try
+                    {
+                        var r = snapshot[i](ctx);
+                        if (r.HasValue) return r;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"HornetCloakColorInterop: username modifier threw ({ex.GetType().Name}: {ex.Message}).");
+                    }
                 }
             }
 
@@ -183,8 +208,15 @@ namespace HornetCloakColor.Interop
             {
                 foreach (var handler in legacyChain.GetInvocationList())
                 {
-                    var r = ((Func<UsernameTintContext, Color?>)handler)(ctx);
-                    if (r.HasValue) return r;
+                    try
+                    {
+                        var r = ((Func<UsernameTintContext, Color?>)handler)(ctx);
+                        if (r.HasValue) return r;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"HornetCloakColorInterop: legacy username modifier threw ({ex.GetType().Name}: {ex.Message}).");
+                    }
                 }
             }
 

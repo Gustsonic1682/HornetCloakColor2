@@ -15,6 +15,7 @@ namespace HornetCloakColor.Client
     internal class CloakColorConfig
     {
         private bool _suppressNotification;
+        private CloakColor _lastParsedCustomColor;
 
         public ConfigEntry<CloakPreset> PresetChoice { get; }
         public ConfigEntry<string> CustomHex { get; }
@@ -57,19 +58,27 @@ namespace HornetCloakColor.Client
                     new ConfigurationManagerAttributes { Order = 3 },
                     (ConfigEntryFactory.MenuElementGenerator)CloakTextureSaturationModMenuElement.TryCreateElement));
 
+            _lastParsedCustomColor = CloakColor.TryParse(CustomHex.Value, out var initialCustom)
+                ? initialCustom
+                : ColorPresetCatalog.DefaultCustom;
+
             PresetChoice.SettingChanged += (_, _) => RaiseIfNotSuppressed();
             CustomHex.SettingChanged += (_, _) =>
             {
-                if (PresetChoice.Value != CloakPreset.Custom && CloakColor.TryParse(CustomHex.Value, out _))
+                if (CloakColor.TryParse(CustomHex.Value, out var parsed) && !parsed.Equals(_lastParsedCustomColor))
                 {
-                    _suppressNotification = true;
-                    try
+                    _lastParsedCustomColor = parsed;
+                    if (PresetChoice.Value != CloakPreset.Custom)
                     {
-                        PresetChoice.Value = CloakPreset.Custom;
-                    }
-                    finally
-                    {
-                        _suppressNotification = false;
+                        _suppressNotification = true;
+                        try
+                        {
+                            PresetChoice.Value = CloakPreset.Custom;
+                        }
+                        finally
+                        {
+                            _suppressNotification = false;
+                        }
                     }
                 }
 

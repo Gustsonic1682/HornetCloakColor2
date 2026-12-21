@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using HornetCloakColor.Shared;
 
@@ -5,14 +6,20 @@ namespace HornetCloakColor.SSMP.Server
 {
     /// <summary>
     /// Thread-safe, atomic authoritative server-side cosmetics store.
-    /// Assigns a monotonic per-player <see cref="PlayerCosmeticsDeltaPacket.Revision"/> on every mutation
-    /// so clients can discard stale retransmitted collection packets or delayed snapshots.
+    /// <list type="bullet">
+    ///   <item>Tracks per-player outbound client sequence numbers to drop delayed UDP retransmissions.</item>
+    ///   <item>Assigns a store-wide monotonic server revision (never reset on player disconnect) so
+    ///         reused player IDs and delayed collection resends cannot overwrite newer visuals.</item>
+    ///   <item>Snapshots always include both <see cref="CosmeticsFlags.HasCloak"/> and
+    ///         <see cref="CosmeticsFlags.HasUsername"/> so disabled username resets are authoritative.</item>
+    /// </list>
     /// </summary>
     public sealed class PlayerCosmeticsStore
     {
         private struct PlayerState
         {
-            public uint Revision;
+            public uint LastClientSeq;
+            public uint ServerRevision;
             public bool HasCloak;
             public CloakNetAppearance Cloak;
             public bool HasUsernameTint;
@@ -21,15 +28,46 @@ namespace HornetCloakColor.SSMP.Server
 
         private readonly object _gate = new();
         private readonly Dictionary<ushort, PlayerState> _byPlayer = new();
+        private uint _nextServerRevision;
 
-        public PlayerCosmeticsDeltaPacket ApplyDelta(ushort playerId, PlayerCosmeticsDeltaPacket incoming)
+        /// <summary>
+        /// Applies an incoming delta atomically. Returns <c>false</c> if the player is no longer connected
+        /// or if <paramref name="incoming"/> carries a stale client sequence number.
+        /// </summary>
+        public bool TryApplyDelta(
+            ushort playerId,
+            PlayerCosmeticsDeltaPacket incoming,
+            out PlayerCosmeticsDeltaPacket authoritative,
+            Func<ushort, bool>? isPlayerConnected = null)
         {
             var sanitizedFlags = incoming.Flags & CosmeticsFlags.AllKnown;
+            if (sanitizedFlags == CosmeticsFlags.None)
+            {
+                authoritative = null!;
+                return false;
+            }
 
             lock (_gate)
             {
+                if (isPlayerConnected != null && !isPlayerConnected(playerId))
+                {
+                    authoritative = null!;
+                    return false;
+                }
+
                 _byPlayer.TryGetValue(playerId, out var state);
-                state.Revision++;
+
+                // Reject delayed/retransmitted client updates carrying an older client sequence number.
+                if (incoming.Revision != 0 && incoming.Revision <= state.LastClientSeq)
+                {
+                    authoritative = null!;
+                    return false;
+                }
+
+                if (incoming.Revision != 0)
+                    state.LastClientSeq = incoming.Revision;
+
+                state.ServerRevision = ++_nextServerRevision;
 
                 if ((sanitizedFlags & CosmeticsFlags.HasCloak) != 0)
                 {
@@ -47,17 +85,24 @@ namespace HornetCloakColor.SSMP.Server
 
                 _byPlayer[playerId] = state;
 
-                return new PlayerCosmeticsDeltaPacket
+                authoritative = new PlayerCosmeticsDeltaPacket
                 {
                     ProtocolVersion = PlayerCosmeticsDeltaPacket.CurrentProtocolVersion,
                     PlayerId = playerId,
-                    Revision = state.Revision,
+                    Revision = state.ServerRevision,
                     Flags = sanitizedFlags,
                     Cloak = incoming.Cloak,
                     HasCustomUsernameTint = incoming.HasCustomUsernameTint,
                     UsernameColor = incoming.HasCustomUsernameTint ? incoming.UsernameColor : CloakColor.Default,
                 };
+                return true;
             }
+        }
+
+        public PlayerCosmeticsDeltaPacket ApplyDelta(ushort playerId, PlayerCosmeticsDeltaPacket incoming)
+        {
+            TryApplyDelta(playerId, incoming, out var authoritative);
+            return authoritative;
         }
 
         public CosmeticsSnapshotPacket BuildSnapshotExcluding(ushort recipientId)
@@ -70,16 +115,14 @@ namespace HornetCloakColor.SSMP.Server
                     if (kvp.Key == recipientId) continue;
 
                     var state = kvp.Value;
-                    var flags = CosmeticsFlags.None;
+                    var flags = CosmeticsFlags.HasUsername;
                     if (state.HasCloak) flags |= CosmeticsFlags.HasCloak;
-                    if (state.HasUsernameTint) flags |= CosmeticsFlags.HasUsername;
-                    if (flags == CosmeticsFlags.None) continue;
 
                     snapshot.Entries.Add(new PlayerCosmeticsDeltaPacket
                     {
                         ProtocolVersion = PlayerCosmeticsDeltaPacket.CurrentProtocolVersion,
                         PlayerId = kvp.Key,
-                        Revision = state.Revision,
+                        Revision = state.ServerRevision,
                         Flags = flags,
                         Cloak = state.Cloak,
                         HasCustomUsernameTint = state.HasUsernameTint,
@@ -104,6 +147,7 @@ namespace HornetCloakColor.SSMP.Server
             lock (_gate)
             {
                 _byPlayer.Clear();
+                _nextServerRevision = 0;
             }
         }
     }

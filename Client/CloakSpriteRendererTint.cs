@@ -63,15 +63,19 @@ namespace HornetCloakColor.Client
         /// </summary>
         private static bool IsLikelyMaskCandidate(SpriteRenderer renderer)
         {
+            // Check object/renderer names first: inactive animated SpriteRenderers (e.g. diving-bell grab)
+            // can start with sprite == null and later swap frames natively without hitting the C# setter.
+            if (ContainsKnownTexture2DMaskStem(renderer.name)
+                || ContainsKnownTexture2DMaskStem(renderer.gameObject.name))
+                return true;
+
             var sprite = renderer.sprite;
             if (sprite == null) return false;
 
             if (CloakMaskManager.TryGetTexture2DMask(sprite.texture, sprite.name, out _))
                 return true;
 
-            return ContainsKnownTexture2DMaskStem(renderer.name)
-                   || ContainsKnownTexture2DMaskStem(renderer.gameObject.name)
-                   || ContainsKnownTexture2DMaskStem(sprite.name)
+            return ContainsKnownTexture2DMaskStem(sprite.name)
                    || (sprite.texture != null && ContainsKnownTexture2DMaskStem(sprite.texture.name));
         }
 
