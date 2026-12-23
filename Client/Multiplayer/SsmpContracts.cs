@@ -16,6 +16,7 @@ namespace HornetCloakColor.Client
         bool IsPluginLoaded(string pluginGuid);
 
         void ApplyRemoteCloak(GameObject playerObject, CloakNetAppearance appearance, bool scheduleReapply);
+        void CancelAllRemoteCloakReapplies();
         void CancelRemoteCloakReapply(GameObject playerObject);
         void AttachRemoteMapMaskTint(GameObject iconObject, ushort playerId, CloakColor color);
         void SetRemoteMapColor(ushort playerId, CloakColor color);

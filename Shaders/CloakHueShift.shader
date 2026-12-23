@@ -1,20 +1,19 @@
-// Shader: HornetCloakColor/CloakHueShift
-//
-// ColorFlash-compatible fork for Silksong sprites:
-//   1) Sample _MainTex
-//   2) Mask-weighted HSV cloak recolor (_CloakMaskTex.r × _Strength → lerp toward target HSV)
-//   3) Multiply by vertex color (tk2d animation / damage flashes via mesh colors)
-//   4) SpriteFlash hit flash: lerp toward _FlashColor by _FlashAmount (PascalCase — matches game)
-//
-// Flash math reconstructed from Sprites/Default-ColorFlash DXBC (see ColorFlashFlashMath.reconstructed.md).
-// We keep Blend SrcAlpha OneMinusSrcAlpha (straight alpha). Vanilla ColorFlash premultiplies in-shader
-// and typically pairs with One OneMinusSrcAlpha; changing blend here would regress existing cloaks.
+// Match the ColorFlash hero path, with masked HSV recoloring before lighting.
+// See ColorFlashFlashMath.reconstructed.md for the game variants and blend state.
 Shader "HornetCloakColor/CloakHueShift"
 {
     Properties
     {
         [PerRendererData] _MainTex ("Sprite Texture", 2D) = "white" {}
         _Color ("Material Tint", Color) = (1,1,1,1)
+
+        [Toggle(IS_CHARACTER)] _IsCharacter ("Is Character", Float) = 0
+        [Toggle(IS_HERO)] _IsHero ("Is Hero", Float) = 0
+        _CharacterTintColor ("Character Tint Color", Color) = (1,1,1,1)
+        [Toggle(CAN_DESATURATE)] _CanDesaturate ("Can Desaturate", Float) = 0
+        _Desaturation ("Desaturation", Range(-2,2)) = 0
+        [Toggle(CAN_LERP_AMBIENT)] _CanLerpAmbient ("Can Lerp Ambient", Float) = 0
+        _AmbientLerp ("Ambient Lerp", Range(0,1)) = 1
 
         // Match Sprites/Default-ColorFlash — SpriteFlash writes these via MaterialPropertyBlock.
         _FlashColor ("Flash Color", Color) = (1,1,1,1)
@@ -43,13 +42,18 @@ Shader "HornetCloakColor/CloakHueShift"
         Cull Off
         Lighting Off
         ZWrite Off
-        Blend SrcAlpha OneMinusSrcAlpha
+        Blend One OneMinusSrcAlpha
 
         Pass
         {
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
+            // Keep runtime variants even though the bundle contains no materials.
+            #pragma multi_compile_local __ IS_CHARACTER
+            #pragma multi_compile_local __ IS_HERO
+            #pragma multi_compile_local __ CAN_DESATURATE
+            #pragma multi_compile_local __ CAN_LERP_AMBIENT
             #include "UnityCG.cginc"
 
             struct appdata_t
@@ -71,6 +75,10 @@ Shader "HornetCloakColor/CloakHueShift"
             sampler2D _CloakMaskTex;
             fixed4    _Color;
 
+            float4 _CharacterTintColor;
+            float _HeroDesaturation; // Scene global. A material property would override it.
+            float _Desaturation;
+            float _AmbientLerp;
             fixed4 _FlashColor;
             float  _FlashAmount;
 
@@ -85,6 +93,9 @@ Shader "HornetCloakColor/CloakHueShift"
                 OUT.vertex   = UnityObjectToClipPos(IN.vertex);
                 OUT.texcoord = TRANSFORM_TEX(IN.texcoord, _MainTex);
                 OUT.color    = IN.color * _Color;
+                #if defined(IS_HERO) || defined(IS_CHARACTER)
+                    OUT.color *= _CharacterTintColor;
+                #endif
                 return OUT;
             }
 
@@ -105,6 +116,12 @@ Shader "HornetCloakColor/CloakHueShift"
                 return c.z * lerp(K.xxx, saturate(p - K.xxx), c.y);
             }
 
+            float3 Desaturate(float3 rgb, float amount)
+            {
+                float luminance = saturate(dot(rgb, float3(0.22, 0.707, 0.071)));
+                return lerp(rgb, luminance.xxx, amount);
+            }
+
             fixed4 frag(v2f IN) : SV_Target
             {
                 fixed4 tex = tex2D(_MainTex, IN.texcoord);
@@ -123,13 +140,23 @@ Shader "HornetCloakColor/CloakHueShift"
                 finalRgb *= IN.color.rgb;
                 float alpha = tex.a * IN.color.a;
 
-                // SpriteFlash hit flash — final-stage lerp (ColorFlash DXBC order).
-                finalRgb = lerp(finalRgb, _FlashColor.rgb, saturate(_FlashAmount));
+                // UNITY_LIGHTMODEL_AMBIENT already includes Unity's factor of two.
+                #if defined(IS_HERO)
+                    finalRgb = lerp(finalRgb, finalRgb * UNITY_LIGHTMODEL_AMBIENT.rgb, 0.4);
+                    finalRgb = Desaturate(finalRgb, _HeroDesaturation);
+                #elif defined(IS_CHARACTER)
+                    #if defined(CAN_LERP_AMBIENT)
+                        finalRgb = lerp(finalRgb, finalRgb * UNITY_LIGHTMODEL_AMBIENT.rgb, _AmbientLerp);
+                    #else
+                        finalRgb = lerp(finalRgb, finalRgb * UNITY_LIGHTMODEL_AMBIENT.rgb, 0.5);
+                    #endif
+                #endif
+                #if defined(CAN_DESATURATE)
+                    finalRgb = Desaturate(finalRgb, _Desaturation);
+                #endif
 
-                fixed4 outCol;
-                outCol.rgb = finalRgb;
-                outCol.a   = alpha;
-                return outCol;
+                finalRgb = lerp(finalRgb, _FlashColor.rgb, _FlashAmount);
+                return fixed4(finalRgb * alpha, alpha);
             }
             ENDCG
         }

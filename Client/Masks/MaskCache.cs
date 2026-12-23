@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
+using System.Diagnostics.CodeAnalysis;
 using HornetCloakColor.Protocol;
 using HornetCloakColor.Shared;
 using UnityEngine;
@@ -17,7 +17,7 @@ namespace HornetCloakColor.Client
     ///         not used in the newly active scene, and assigns stable pool keys per canonical path so reloaded masks reuse material clones.</item>
     /// </list>
     /// </summary>
-    internal static class CloakMaskManager
+    internal static class MaskCache
     {
         internal readonly struct MaskCacheKey : IEquatable<MaskCacheKey>
         {
@@ -59,47 +59,12 @@ namespace HornetCloakColor.Client
         private static readonly Dictionary<string, Texture2D> ByMaskFilePath = new(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<MaskCacheKey, Texture2D?> ByTextureCollectionKey = new();
         private static readonly Dictionary<string, Texture2D?> ByTexture2DMaskName = new(StringComparer.OrdinalIgnoreCase);
-        private static readonly Dictionary<string, int> LastUsedSceneGenByPath = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<Texture2D, int> LastUsedScene = new();
         private static readonly Dictionary<string, int> StablePoolKeyByPath = new(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<int, int> StablePoolKeyByTextureId = new();
         private static readonly HashSet<MaskCacheKey> MaskDiagLoggedCompositeKeys = new();
-        private static readonly HashSet<string> DumpedOriginalPaths = new(StringComparer.OrdinalIgnoreCase);
-        private static readonly HashSet<string> DumpedTemplatePaths = new(StringComparer.OrdinalIgnoreCase);
-
-        private static string? _pluginDir;
-        private static MaskIndex? _maskIndex;
-        private static Texture2D? _blackWeight1x1;
         private static int _sceneGeneration = 1;
         private static int _nextStablePoolKey = 1;
-
-        private static string PluginDir
-        {
-            get
-            {
-                if (_pluginDir != null) return _pluginDir;
-                var dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-                _pluginDir = string.IsNullOrEmpty(dir) ? string.Empty : dir;
-                return _pluginDir;
-            }
-        }
-
-        private static MaskIndex Index
-        {
-            get
-            {
-                if (_maskIndex != null) return _maskIndex;
-                var dir = string.IsNullOrEmpty(PluginDir) ? string.Empty : Path.Combine(PluginDir, "CloakMasks");
-                _maskIndex = MaskIndex.BuildFromDirectory(dir);
-                if (CloakDebugConfig.DebugLogging)
-                {
-                    Log.Info($"[CloakMasks] Indexed {_maskIndex.Tk2dMaskCount} tk2d mask(s) and {_maskIndex.Texture2DMaskCount} Texture2D mask(s).");
-                }
-                return _maskIndex;
-            }
-        }
-
-        /// <summary>Eagerly builds the startup <see cref="MaskIndex"/> during plugin <c>Awake</c>.</summary>
-        internal static void InitializeIndex() => _ = Index;
 
         /// <summary>Advances the scene generation so newly loaded masks are never evicted by the previous room's unload.</summary>
         internal static void OnActiveSceneChanged() => _sceneGeneration++;
@@ -126,24 +91,6 @@ namespace HornetCloakColor.Client
             StablePoolKeyByTextureId[tex.GetInstanceID()] = key;
         }
 
-        /// <summary>R=0 fallback mask so the tint shader leaves pixels unchanged when no real mask exists.</summary>
-        public static Texture2D BlackWeightMask
-        {
-            get
-            {
-                if (_blackWeight1x1 != null) return _blackWeight1x1;
-                var fmt = SystemInfo.SupportsTextureFormat(TextureFormat.R8) ? TextureFormat.R8 : TextureFormat.RGBA32;
-                var t = new Texture2D(1, 1, fmt, mipChain: false, linear: true);
-                if (fmt == TextureFormat.R8)
-                    t.LoadRawTextureData(new byte[] { 0 });
-                else
-                    t.SetPixel(0, 0, Color.clear);
-                t.Apply(updateMipmaps: false, makeNoLongerReadable: true);
-                t.name = "CloakMask:BlackFallback";
-                return _blackWeight1x1 = t;
-            }
-        }
-
         internal static bool IsMaskConfirmedAbsentForBinding(
             Texture mainTex,
             string? tk2dCollectionName,
@@ -157,9 +104,6 @@ namespace HornetCloakColor.Client
             var key = new MaskCacheKey(mainTex.GetInstanceID(), collectionStem, materialStem);
             return ByTextureCollectionKey.TryGetValue(key, out var v) && v == null;
         }
-
-        internal static bool MatchesTexture2DFamily(string? value) =>
-            Index.MatchesTexture2DFamily(value);
 
         /// <summary>
         /// Evicts non-resident (room/boss/cutscene) tk2d masks and standalone Texture2D masks that were NOT
@@ -175,11 +119,11 @@ namespace HornetCloakColor.Client
                 var folder = Path.GetFileName(Path.GetDirectoryName(kvp.Key));
                 if (MaskIndex.IsResidentCollection(folder))
                     continue;
-                if (LastUsedSceneGenByPath.TryGetValue(kvp.Key, out var usedGen) && usedGen >= _sceneGeneration)
+                if (kvp.Value != null && LastUsedScene.TryGetValue(kvp.Value, out var usedGen) && usedGen >= _sceneGeneration)
                     continue;
 
                 (tk2dPathsToRemove ??= new List<string>()).Add(kvp.Key);
-                if (kvp.Value != null && kvp.Value != _blackWeight1x1)
+                if (kvp.Value != null)
                     evictedTextures.Add(kvp.Value);
             }
 
@@ -188,18 +132,17 @@ namespace HornetCloakColor.Client
                 for (var i = 0; i < tk2dPathsToRemove.Count; i++)
                 {
                     ByMaskFilePath.Remove(tk2dPathsToRemove[i]);
-                    LastUsedSceneGenByPath.Remove(tk2dPathsToRemove[i]);
                 }
             }
 
             List<string>? t2dPathsToRemove = null;
             foreach (var kvp in ByTexture2DMaskName)
             {
-                if (LastUsedSceneGenByPath.TryGetValue(kvp.Key, out var usedGen) && usedGen >= _sceneGeneration)
+                if (kvp.Value != null && LastUsedScene.TryGetValue(kvp.Value, out var usedGen) && usedGen >= _sceneGeneration)
                     continue;
 
                 (t2dPathsToRemove ??= new List<string>()).Add(kvp.Key);
-                if (kvp.Value != null && kvp.Value != _blackWeight1x1)
+                if (kvp.Value != null)
                     evictedTextures.Add(kvp.Value);
             }
 
@@ -208,7 +151,6 @@ namespace HornetCloakColor.Client
                 for (var i = 0; i < t2dPathsToRemove.Count; i++)
                 {
                     ByTexture2DMaskName.Remove(t2dPathsToRemove[i]);
-                    LastUsedSceneGenByPath.Remove(t2dPathsToRemove[i]);
                 }
             }
 
@@ -230,13 +172,14 @@ namespace HornetCloakColor.Client
 
             foreach (var tex in evictedTextures)
             {
+                LastUsedScene.Remove(tex);
                 StablePoolKeyByTextureId.Remove(tex.GetInstanceID());
                 UnityEngine.Object.Destroy(tex);
             }
 
             if (evictedTextures.Count > 0)
             {
-                CloakMaterialApplier.InvalidateAll();
+                CloakRendererRegistry.InvalidateAll();
                 CloakSpriteRendererTint.InvalidateAll();
 
                 if (CloakDebugConfig.DebugLogging)
@@ -248,32 +191,26 @@ namespace HornetCloakColor.Client
         /// SpriteRenderer fallback masks under <c>CloakMasks/Texture2D/&lt;texture-or-sprite&gt;.png</c>.
         /// Validates texture dimensions on both cache hits and fresh loads.
         /// </summary>
-        public static bool TryGetTexture2DMask(Texture? texture, string? spriteName, out Texture2D mask)
+        public static bool TryGetTexture2DMask(Texture? texture, string? spriteName, [NotNullWhen(true)] out Texture2D? mask)
         {
-            mask = BlackWeightMask;
-            if (string.IsNullOrEmpty(PluginDir))
+            mask = null;
+            if (string.IsNullOrEmpty(MaskResolver.PluginDir))
                 return false;
 
             var textureName = texture != null ? texture.name : null;
-            if (!Index.TryResolveTexture2DMaskPath(textureName, spriteName, out var path))
+            if (!MaskResolver.Index.TryResolveTexture2DMaskPath(textureName, spriteName, out var path))
             {
-                if (CloakDebugConfig.DumpDiscoveredTextures && texture != null && texture.width > 0 && texture.height > 0)
-                {
-                    if (!string.IsNullOrWhiteSpace(textureName) && CloakDebugConfig.ShouldAutoDumpMissingMask(textureName))
-                    {
-                        var dumpPath = Path.Combine(PluginDir, "CloakMasks", "Texture2D", $"{CloakDiskNames.SanitizeFileStem(textureName)}.png");
-                        MaybeDumpDiscoveredTextureFiles(texture, dumpPath, createEmptyMask: true, missingMaskAutoDump: true);
-                    }
-                    else if (!string.IsNullOrWhiteSpace(spriteName)
-                             && !string.Equals(spriteName, textureName, StringComparison.Ordinal)
-                             && CloakDebugConfig.ShouldAutoDumpMissingMask(spriteName))
-                    {
-                        var dumpPath = Path.Combine(PluginDir, "CloakMasks", "Texture2D", $"{CloakDiskNames.SanitizeFileStem(spriteName)}.png");
-                        MaybeDumpDiscoveredTextureFiles(texture, dumpPath, createEmptyMask: true, missingMaskAutoDump: true);
-                    }
-                }
-
+                if (CloakDebugConfig.DumpDiscoveredTextures && texture != null)
+                    MaskAuthoring.CaptureMissing(texture, "Texture2D", textureName, spriteName);
                 return false;
+            }
+
+            if (ResidentFrames.TryGetValue(path, out var resident) && resident != null)
+            {
+                if (texture != null && (resident.width != texture.width || resident.height != texture.height))
+                    return false;
+                mask = resident;
+                return true;
             }
 
             if (ByTexture2DMaskName.TryGetValue(path, out var cached))
@@ -282,7 +219,7 @@ namespace HornetCloakColor.Client
                 if (texture != null && (cached.width != texture.width || cached.height != texture.height))
                     return false;
 
-                LastUsedSceneGenByPath[path] = _sceneGeneration;
+                LastUsedScene[cached] = _sceneGeneration;
                 mask = cached;
                 return true;
             }
@@ -300,7 +237,7 @@ namespace HornetCloakColor.Client
             maskTex.name = $"CloakMask:Texture2D/{stem}";
             RegisterStablePoolKey(path, maskTex);
             ByTexture2DMaskName[path] = maskTex;
-            LastUsedSceneGenByPath[path] = _sceneGeneration;
+            LastUsedScene[maskTex] = _sceneGeneration;
 
             if (texture != null && (maskTex.width != texture.width || maskTex.height != texture.height))
             {
@@ -309,11 +246,8 @@ namespace HornetCloakColor.Client
                 return false;
             }
 
-            if (texture != null && CloakDebugConfig.DumpDiscoveredTextures
-                && CloakDebugConfig.ShouldAutoDumpMissingMask(textureName ?? spriteName))
-            {
-                MaybeDumpDiscoveredTextureFiles(texture, path, createEmptyMask: false);
-            }
+            if (texture != null && CloakDebugConfig.DumpDiscoveredTextures)
+                MaskAuthoring.CaptureExisting(texture, path, textureName ?? spriteName);
 
             mask = maskTex;
             return true;
@@ -326,12 +260,12 @@ namespace HornetCloakColor.Client
         public static bool TryGetMaskForMainTexture(
             Texture? mainTex,
             string? tk2dCollectionName,
-            out Texture2D mask,
+            [NotNullWhen(true)] out Texture2D? mask,
             string? materialName = null)
         {
-            mask = BlackWeightMask;
+            mask = null;
 
-            if (mainTex == null || string.IsNullOrEmpty(PluginDir))
+            if (mainTex == null || string.IsNullOrEmpty(MaskResolver.PluginDir))
                 return false;
             if (mainTex.width <= 0 || mainTex.height <= 0)
                 return false;
@@ -366,18 +300,16 @@ namespace HornetCloakColor.Client
                 if (cachedById.width != mainTex.width || cachedById.height != mainTex.height)
                     return false;
 
+                LastUsedScene[cachedById] = _sceneGeneration;
                 mask = cachedById;
                 return true;
             }
 
             var texName = string.IsNullOrEmpty(mainTex.name) ? $"tex_{texId}" : mainTex.name;
-            if (!Index.TryResolveTk2dMaskPath(tk2dCollectionName, texName, materialName, out var resolvedPath))
+            if (!MaskResolver.Index.TryResolveTk2dMaskPath(tk2dCollectionName, texName, materialName, out var resolvedPath))
             {
-                if (CloakDebugConfig.DumpDiscoveredTextures && CloakDebugConfig.ShouldAutoDumpMissingMask(mainTex.name))
-                {
-                    var dumpPath = Path.Combine(PluginDir, "CloakMasks", stemPrimary, $"{CloakDiskNames.SanitizeFileStem(texName)}.png");
-                    MaybeDumpDiscoveredTextureFiles(mainTex, dumpPath, createEmptyMask: true, missingMaskAutoDump: true);
-                }
+                if (CloakDebugConfig.DumpDiscoveredTextures)
+                    MaskAuthoring.CaptureMissing(mainTex, stemPrimary, texName);
 
                 ByTextureCollectionKey[compositeKey] = null;
                 if (logDetail)
@@ -391,7 +323,7 @@ namespace HornetCloakColor.Client
 
             if (ByMaskFilePath.TryGetValue(resolvedPath, out var alreadyLoaded) && alreadyLoaded != null)
             {
-                LastUsedSceneGenByPath[resolvedPath] = _sceneGeneration;
+                LastUsedScene[alreadyLoaded] = _sceneGeneration;
                 if (alreadyLoaded.width != mainTex.width || alreadyLoaded.height != mainTex.height)
                 {
                     Log.Warn($"[CloakMasks] '{resolvedPath}' size {alreadyLoaded.width}x{alreadyLoaded.height} does not match atlas " +
@@ -418,15 +350,7 @@ namespace HornetCloakColor.Client
                 return false;
             }
 
-            maskTex.wrapMode = TextureWrapMode.Clamp;
-            maskTex.filterMode = FilterMode.Bilinear;
-            var folderStem = Path.GetFileName(Path.GetDirectoryName(resolvedPath)) ?? stemPrimary;
-            var loadedStem = Path.GetFileNameWithoutExtension(resolvedPath) ?? texName;
-            maskTex.name = $"CloakMask:{folderStem}/{loadedStem}";
-
-            RegisterStablePoolKey(resolvedPath, maskTex);
-            ByMaskFilePath[resolvedPath] = maskTex;
-            LastUsedSceneGenByPath[resolvedPath] = _sceneGeneration;
+            CacheAtlas(resolvedPath, maskTex);
 
             if (maskTex.width != mainTex.width || maskTex.height != mainTex.height)
             {
@@ -440,7 +364,7 @@ namespace HornetCloakColor.Client
             ByTextureCollectionKey[compositeKey] = maskTex;
 
             if (CloakDebugConfig.DumpDiscoveredTextures)
-                MaybeDumpDiscoveredTextureFiles(mainTex, resolvedPath, createEmptyMask: false);
+                MaskAuthoring.CaptureExisting(mainTex, resolvedPath);
 
             mask = maskTex;
             if (logDetail)
@@ -452,47 +376,121 @@ namespace HornetCloakColor.Client
             return true;
         }
 
-        public static void SweepAllowlistedLoadedTexturesForMissingMaskDumps()
+        private static void CacheAtlas(string resolvedPath, Texture2D maskTex)
         {
-            var hasAllowEntries = (CloakDebugConfig.MissingMaskDumpAllowlist?.Count ?? 0) > 0
-                                  || (CloakDebugConfig.MissingMaskDumpAllowlistPrefixes?.Count ?? 0) > 0;
-            if (!hasAllowEntries || string.IsNullOrEmpty(PluginDir) || !CloakDebugConfig.DumpDiscoveredTextures)
-                return;
+            maskTex.wrapMode = TextureWrapMode.Clamp;
+            maskTex.filterMode = FilterMode.Bilinear;
+            var folderStem = Path.GetFileName(Path.GetDirectoryName(resolvedPath));
+            var loadedStem = Path.GetFileNameWithoutExtension(resolvedPath);
+            maskTex.name = $"CloakMask:{folderStem}/{loadedStem}";
 
-            var texes = Resources.FindObjectsOfTypeAll<Texture2D>();
-            var dumped = 0;
-            var matched = 0;
-            var skipped = 0;
-            foreach (var tex in texes)
-            {
-                if (tex == null || tex.width <= 0 || tex.height <= 0)
-                    continue;
-
-                var stem = CloakDiskNames.SanitizeFileStem(tex.name);
-                if (stem.Length == 0 || !CloakDebugConfig.ShouldAutoDumpMissingMask(tex.name))
-                    continue;
-
-                matched++;
-                var path = Path.Combine(PluginDir, "CloakMasks", "Texture2D", $"{stem}.png");
-                if (File.Exists(path))
-                {
-                    skipped++;
-                    continue;
-                }
-
-                MaybeDumpDiscoveredTextureFiles(tex, path, createEmptyMask: true, missingMaskAutoDump: true);
-                dumped++;
-            }
-
-            Log.Info(
-                $"[CloakMasks] allowlistSweep: scanned {texes.Length} Texture2D(s); matched={matched}; skipped={skipped}; wrote={dumped}.");
+            RegisterStablePoolKey(resolvedPath, maskTex);
+            ByMaskFilePath[resolvedPath] = maskTex;
+            LastUsedScene[maskTex] = _sceneGeneration;
         }
 
-        private static Texture2D? LoadMaskFromDisk(string path)
+        internal static void PrepareAtlas(string collection, string stem)
+        {
+            if (CloakDebugConfig.DumpDiscoveredTextures || !SystemInfo.SupportsTextureFormat(TextureFormat.R8)
+                || !MaskResolver.Index.TryResolveTk2dMaskPath(collection, stem, null, out var path)
+                || (ByMaskFilePath.TryGetValue(path, out var cached) && cached != null)) return;
+
+            // Leave custom images to the normal first-use path, including dimension checks.
+            var texture = LoadMaskFromDisk(path, compiledOnly: true);
+            if (texture != null) CacheAtlas(path, texture);
+        }
+
+        private static unsafe Texture2D Upload(CompiledMask compiled)
+        {
+            ScannerProfile.Begin(ScannerProfile.Phase.CreateR8);
+            var ready = new Texture2D(compiled.Width, compiled.Height, TextureFormat.R8, mipChain: false, linear: true, createUninitialized: true);
+            ScannerProfile.End(ScannerProfile.Phase.CreateR8);
+            try
+            {
+                // Skip Unity's initial fill and clear exactly once with the engine's native
+                // memset. Sparse spans leave most texels untouched. Never upload on failure.
+                ScannerProfile.Begin(ScannerProfile.Phase.WriteR8);
+                var pixels = ready.GetRawTextureData<byte>().AsSpan();
+                fixed (byte* ptr = pixels)
+                    Unity.Collections.LowLevel.Unsafe.UnsafeUtility.MemClear(ptr, pixels.Length);
+                compiled.WriteIntoClearedBuffer(pixels);
+                ScannerProfile.End(ScannerProfile.Phase.WriteR8);
+                ScannerProfile.Begin(ScannerProfile.Phase.ApplyR8);
+                ready.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+                ScannerProfile.End(ScannerProfile.Phase.ApplyR8);
+                return ready;
+            }
+            catch
+            {
+                UnityEngine.Object.Destroy(ready);
+                throw;
+            }
+        }
+
+        // Only the shipped standalone animation frames share this bounded startup cache.
+        // New and edited PNGs continue through transient loading and eviction.
+        private static readonly Dictionary<string, Texture2D> ResidentFrames = new(StringComparer.OrdinalIgnoreCase);
+
+        private static bool _warmed;
+        private const int FrameBudgetBytes = 24 * 1024 * 1024;
+
+        internal static void WarmStandaloneFrames()
+        {
+            if (_warmed || CloakDebugConfig.DumpDiscoveredTextures || !SystemInfo.SupportsTextureFormat(TextureFormat.R8)) return;
+            _warmed = true;
+#if PROFILE_SCANNER
+            var warmup = System.Diagnostics.Stopwatch.StartNew();
+#endif
+            var shared = new Dictionary<long, Texture2D>();
+            int remaining = FrameBudgetBytes;
+            foreach (var path in MaskResolver.Index.Texture2DPaths)
+            {
+                try
+                {
+                    if (!CompiledMask.TryRead(File.ReadAllBytes(path), out var compiled)) continue;
+                    if (!shared.TryGetValue(compiled.EntryOffset, out var texture))
+                    {
+                        int bytes = checked(compiled.Width * compiled.Height);
+                        if (bytes > remaining) continue;
+                        texture = Upload(compiled);
+                        texture.wrapMode = TextureWrapMode.Clamp;
+                        texture.filterMode = FilterMode.Bilinear;
+                        texture.name = $"CloakMask:Texture2D/{Path.GetFileNameWithoutExtension(path)}";
+                        shared.Add(compiled.EntryOffset, texture);
+                        remaining -= bytes;
+                    }
+                    ResidentFrames[path] = texture;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"[CloakMasks] Failed to preload '{path}': {ex.Message}");
+                }
+            }
+#if PROFILE_SCANNER
+            Log.Info($"[ScanWarmup] {ResidentFrames.Count} paths, {shared.Count} textures, {FrameBudgetBytes - remaining} bytes in {warmup.Elapsed.TotalMilliseconds:F2} ms");
+#endif
+        }
+
+        private static Texture2D? LoadMaskFromDisk(string path, bool compiledOnly = false)
         {
             try
             {
+                ScannerProfile.Begin(ScannerProfile.Phase.ReadPack);
                 var bytes = File.ReadAllBytes(path);
+                var supportsR8 = SystemInfo.SupportsTextureFormat(TextureFormat.R8);
+                if (supportsR8 && CompiledMask.TryRead(bytes, out var compiled))
+                {
+                    ScannerProfile.End(ScannerProfile.Phase.ReadPack);
+                    if (compiledOnly && (long)compiled.Width * compiled.Height > 16L * 1024 * 1024) return null;
+#if PROFILE_SCANNER
+                    Log.Info($"[ScanAtlas] {Time.frameCount} {(compiledOnly ? "prepare" : "demand")} {compiled.Width}x{compiled.Height} {path}");
+#endif
+                    return Upload(compiled);
+                }
+
+                ScannerProfile.End(ScannerProfile.Phase.ReadPack);
+                if (compiledOnly) return null;
+                // Preserve loose PNG authoring and devices without single-channel support.
                 var decoded = new Texture2D(2, 2, TextureFormat.RGBA32, mipChain: false, linear: true);
                 if (!decoded.LoadImage(bytes, markNonReadable: false))
                 {
@@ -500,7 +498,7 @@ namespace HornetCloakColor.Client
                     return null;
                 }
 
-                if (decoded.format == TextureFormat.R8 || !SystemInfo.SupportsTextureFormat(TextureFormat.R8))
+                if (decoded.format == TextureFormat.R8 || !supportsR8)
                 {
                     decoded.Apply(updateMipmaps: false, makeNoLongerReadable: true);
                     return decoded;
@@ -524,84 +522,6 @@ namespace HornetCloakColor.Client
             {
                 Log.Warn($"[CloakMasks] Failed to read '{path}': {ex.Message}");
                 return null;
-            }
-        }
-
-        private static void MaybeDumpDiscoveredTextureFiles(
-            Texture mainTex,
-            string maskPath,
-            bool createEmptyMask,
-            bool missingMaskAutoDump = false)
-        {
-            if (!CloakDebugConfig.DumpDiscoveredTextures)
-                return;
-
-            var logTag = missingMaskAutoDump ? "missingMaskDump" : "dumpDiscoveredTextures";
-            var dir = Path.GetDirectoryName(maskPath);
-            var maskStem = Path.GetFileNameWithoutExtension(maskPath);
-            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(maskStem))
-                return;
-
-            var w = mainTex.width;
-            var h = mainTex.height;
-            if (w <= 0 || h <= 0)
-                return;
-
-            Directory.CreateDirectory(dir);
-            MaybeWriteOriginalTexture(mainTex, Path.Combine(dir, $"{maskStem}-original.png"), w, h, logTag);
-            if (createEmptyMask)
-                MaybeWriteEmptyMask(maskPath, w, h, logTag);
-        }
-
-        private static void MaybeWriteOriginalTexture(Texture mainTex, string outPath, int w, int h, string logTag)
-        {
-            if (DumpedOriginalPaths.Contains(outPath) || File.Exists(outPath))
-                return;
-
-            var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
-            var prev = RenderTexture.active;
-            try
-            {
-                Graphics.Blit(mainTex, rt);
-                RenderTexture.active = rt;
-                var dst = new Texture2D(w, h, TextureFormat.RGBA32, false, true);
-                dst.ReadPixels(new Rect(0, 0, w, h), 0, 0);
-                dst.Apply(false, false);
-                File.WriteAllBytes(outPath, dst.EncodeToPNG());
-                DumpedOriginalPaths.Add(outPath);
-                Log.Info($"[CloakMasks] {logTag}: wrote '{outPath}'.");
-                UnityEngine.Object.Destroy(dst);
-            }
-            catch (Exception ex)
-            {
-                Log.Warn($"[CloakMasks] {logTag}: could not write '{outPath}': {ex.Message}");
-            }
-            finally
-            {
-                RenderTexture.active = prev;
-                RenderTexture.ReleaseTemporary(rt);
-            }
-        }
-
-        private static void MaybeWriteEmptyMask(string maskPath, int w, int h, string logTag)
-        {
-            if (DumpedTemplatePaths.Contains(maskPath) || File.Exists(maskPath))
-                return;
-
-            try
-            {
-                var mask = new Texture2D(w, h, TextureFormat.RGBA32, false, true);
-                var pixels = new Color32[w * h];
-                mask.SetPixels32(pixels);
-                mask.Apply(false, false);
-                File.WriteAllBytes(maskPath, mask.EncodeToPNG());
-                DumpedTemplatePaths.Add(maskPath);
-                Log.Info($"[CloakMasks] {logTag}: wrote empty mask template '{maskPath}'.");
-                UnityEngine.Object.Destroy(mask);
-            }
-            catch (Exception ex)
-            {
-                Log.Warn($"[CloakMasks] {logTag}: could not write empty mask '{maskPath}': {ex.Message}");
             }
         }
     }

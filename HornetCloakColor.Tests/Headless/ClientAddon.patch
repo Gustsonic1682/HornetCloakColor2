@@ -1,0 +1,107 @@
+diff --git a/src/HornetCloakColor.SSMP.Client/ClientAddon.cs b/src/HornetCloakColor.SSMP.Client/ClientAddon.cs
+index d6140b5..f481c5e 100644
+--- a/src/HornetCloakColor.SSMP.Client/ClientAddon.cs
++++ b/src/HornetCloakColor.SSMP.Client/ClientAddon.cs
+@@ -7,7 +7,7 @@ using HornetCloakColor.Protocol;
+ using HornetCloakColor.Shared;
+ using HornetCloakColor.SSMP.Server;
+ using SSMP.Api.Client;
+-using SSMP.Networking.Packet.Data;
++using SSMP.Api.Client.Networking;
+ using UnityEngine;
+
+ namespace HornetCloakColor.SSMP.Client
+@@ -29,6 +29,7 @@ namespace HornetCloakColor.SSMP.Client
+         private readonly Dictionary<ushort, CloakNetAppearance> _remoteCloaks = new();
+         private readonly Dictionary<ushort, CloakColor> _remoteUsernames = new();
+         private readonly Dictionary<ushort, uint> _lastAppliedRevision = new();
++        private readonly HashSet<ushort> _departedPlayers = new();
+         private readonly HashSet<ushort> _tintedRemoteUsernames = new();
+
+         private IClientApi? _api;
+@@ -62,18 +63,11 @@ namespace HornetCloakColor.SSMP.Client
+             var receiver = clientApi.NetClient.GetNetworkReceiver<PacketId>(
+                 this,
+                 id => PacketFactories.InstantiateForClient(id, Logger));
+-            receiver.RegisterPacketHandler<PacketDataCollection<PlayerCosmeticsDeltaPacket>>(
+-                PacketId.CosmeticsDelta,
+-                OnCosmeticsDeltaCollection);
+-            receiver.RegisterPacketHandler<CosmeticsSnapshotPacket>(
+-                PacketId.CosmeticsSnapshot,
+-                OnCosmeticsSnapshot);
+-            receiver.RegisterPacketHandler<ServerUsernameColorRulesPacket>(
+-                PacketId.ServerUsernameColorRules,
+-                OnServerUsernameColorRules);
++            RegisterPacketHandlers(receiver);
+
+             clientApi.ClientManager.ConnectEvent += OnConnected;
+             clientApi.ClientManager.DisconnectEvent += OnDisconnected;
++            clientApi.ClientManager.PlayerConnectEvent += player => MarkPlayerConnected(player.Id);
+             clientApi.ClientManager.PlayerEnterSceneEvent += OnPlayerEnterScene;
+             clientApi.ClientManager.PlayerLeaveSceneEvent += OnPlayerLeaveScene;
+             clientApi.ClientManager.PlayerDisconnectEvent += OnPlayerDisconnect;
+@@ -144,6 +138,7 @@ namespace HornetCloakColor.SSMP.Client
+             _remoteCloaks.Clear();
+             _remoteUsernames.Clear();
+             _lastAppliedRevision.Clear();
++            _departedPlayers.Clear();
+             _tintedRemoteUsernames.Clear();
+             _host.ClearRemoteMapColors();
+             _serverCustomUsernameOverridesTeam = false;
+@@ -193,21 +188,34 @@ namespace HornetCloakColor.SSMP.Client
+             if (player.PlayerObject != null && !IsLocalHeroPlayer(player))
+                 _host.CancelRemoteCloakReapply(player.PlayerObject);
+
+-            _remoteCloaks.Remove(player.Id);
+-            _remoteUsernames.Remove(player.Id);
+-            _lastAppliedRevision.Remove(player.Id);
+-            _tintedRemoteUsernames.Remove(player.Id);
+-            _host.RemoveRemoteMapColor(player.Id);
++            ForgetPlayer(player.Id);
+         }
+
+-        private void OnCosmeticsDeltaCollection(PacketDataCollection<PlayerCosmeticsDeltaPacket> collection)
++        internal void MarkPlayerConnected(ushort id) => _departedPlayers.Remove(id);
++
++        internal void ForgetPlayer(ushort id)
+         {
+-            if (collection?.DataInstances == null) return;
+-            foreach (var item in collection.DataInstances)
+-            {
+-                if (item is PlayerCosmeticsDeltaPacket delta)
+-                    ApplyIncomingDelta(delta);
+-            }
++            // A reliable snapshot or collection may arrive after the disconnect. Keep the
++            // revision until we leave the server, since server revisions span ID reuse.
++            _departedPlayers.Add(id);
++            _remoteCloaks.Remove(id);
++            _remoteUsernames.Remove(id);
++            _tintedRemoteUsernames.Remove(id);
++            _host.RemoveRemoteMapColor(id);
++        }
++
++        internal void RegisterPacketHandlers(IClientAddonNetworkReceiver<PacketId> receiver)
++        {
++            // The factory reads a collection, then SSMP dispatches its entries individually.
++            receiver.RegisterPacketHandler<PlayerCosmeticsDeltaPacket>(
++                PacketId.CosmeticsDelta,
++                ApplyIncomingDelta);
++            receiver.RegisterPacketHandler<CosmeticsSnapshotPacket>(
++                PacketId.CosmeticsSnapshot,
++                OnCosmeticsSnapshot);
++            receiver.RegisterPacketHandler<ServerUsernameColorRulesPacket>(
++                PacketId.ServerUsernameColorRules,
++                OnServerUsernameColorRules);
+         }
+
+         private void OnCosmeticsSnapshot(CosmeticsSnapshotPacket snapshot)
+@@ -232,6 +240,9 @@ namespace HornetCloakColor.SSMP.Client
+             if (delta.Revision != 0)
+                 _lastAppliedRevision[delta.PlayerId] = delta.Revision;
+
++            // Remember even a newer late packet so a resend cannot revive it after ID reuse.
++            if (_departedPlayers.Contains(delta.PlayerId)) return;
++
+             var flags = delta.Flags & CosmeticsFlags.AllKnown;
+
+             if ((flags & CosmeticsFlags.HasCloak) != 0)

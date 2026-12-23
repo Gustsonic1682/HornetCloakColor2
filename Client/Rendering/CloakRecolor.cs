@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using HornetCloakColor.Protocol;
 using HornetCloakColor.Shared;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -18,7 +17,7 @@ namespace HornetCloakColor.Client
     ///
     /// Mesh renderers are cached and the hierarchy is re-scanned every
     /// <see cref="CloakDebugConfig.HeroMeshRescanIntervalFrames"/> (default 4) instead of every frame,
-    /// while <see cref="CloakMaterialApplier.Apply"/> still runs every <c>LateUpdate</c> so tk2d material swaps stay tinted.
+    /// with a cheap material binding check each <c>LateUpdate</c> for changes outside tk2d.
     /// Pre-draw: <see cref="Camera.onPreRender"/> on the built-in render pipeline; on SRP,
     /// <see cref="RenderPipelineManager.beginCameraRendering"/> (registered only when a scriptable pipeline asset is set).
     /// Both run after LateUpdate so tk2d cannot restore vanilla materials later in the same frame (common on sprint / Witch dash).
@@ -34,22 +33,10 @@ namespace HornetCloakColor.Client
         private static byte _preDrawHookRegistration;
         private static int _lastPreDrawTintFrame = -1;
 
-        public CloakColor Color { get; private set; } = CloakColor.Default;
-        public bool UseCloakShader { get; private set; } = true;
-
-        /// <summary>
-        /// When set, passed to <see cref="CloakMaterialApplier.Apply"/> instead of the local config slider
-        /// (SSMP remote players). Null = use <see cref="CloakMaterialApplier.GetTextureSaturationBoost"/> each frame.
-        /// </summary>
-        private float? _textureSaturationBoostOverride;
-
-        /// <summary>Per-player reusable material clone pool (prevents native Material leaks on atlas swaps).</summary>
-        private readonly CloakMaterialPool<Material> _materialPool = new();
-
-        private readonly List<MeshRenderer> _meshCache = new();
+        private readonly CloakRendererRegistry _renderers = new();
         private readonly List<MeshRenderer> _meshScratch = new();
-        private readonly HashSet<MeshRenderer> _meshCacheSet = new();
         private int _meshRescanCountdown;
+        private bool _remote;
         private bool _meshCacheInvalid = true;
 
         /// <summary>
@@ -83,17 +70,8 @@ namespace HornetCloakColor.Client
             if (meshRenderer == null)
                 return;
 
-            EnsureMeshRendererTracked(meshRenderer);
-
-            // CloakMaterialApplier's fast path detects sharedMaterial ID changes directly without needing
-            // forced invalidation on every UpdateColors/damage flash tick.
-            CloakMaterialApplier.Apply(
-                meshRenderer,
-                sprite,
-                Color,
-                UseCloakShader,
-                _materialPool,
-                _textureSaturationBoostOverride);
+            if (_renderers.Owns(meshRenderer) || !IsUsernameMesh(meshRenderer, transform.Find(SsmpSceneNames.UsernameObjectName)))
+                _renderers.Register(meshRenderer, sprite);
         }
 
         private void OnEnable()
@@ -106,6 +84,10 @@ namespace HornetCloakColor.Client
 
         private void OnDisable()
         {
+            // SSMP pools disabled bodies, including the component and its registry.
+            _renderers.Dispose();
+            if (_remote)
+                _renderers.Configure(new CloakAppearance(CloakColor.Default, 1f));
             ActiveInstances.Remove(this);
             TeardownPreDrawTintHooksIfIdle();
         }
@@ -114,7 +96,7 @@ namespace HornetCloakColor.Client
         {
             ActiveInstances.Remove(this);
             TeardownPreDrawTintHooksIfIdle();
-            _materialPool.DestroyAll(CloakMaterialApplier.DestroyMaterial, CloakMaterialApplier.IsMaterialAlive);
+            _renderers.Dispose();
         }
 
         private static void EnsurePreDrawTintHooks()
@@ -196,40 +178,22 @@ namespace HornetCloakColor.Client
                     continue;
                 }
 
-                recolor._materialPool.PruneDead(CloakMaterialApplier.IsMaterialAlive, CloakMaterialApplier.DestroyMaterial);
-                recolor.ApplyToCachedMeshRenderersCore();
+                recolor._renderers.ApplyAll();
             }
-        }
-
-        /// <summary>
-        /// Full mesh cache rebuild + invalidate per-renderer memoization + immediate apply.
-        /// </summary>
-        internal void ForceHierarchyRefresh()
-        {
-            _meshCacheInvalid = true;
-            RebuildMeshCache();
-            CloakMaterialApplier.InvalidateSubtree(transform);
-            ApplyToCachedMeshRenderersCore();
         }
 
         private void LateUpdate()
         {
-            _materialPool.PruneDead(CloakMaterialApplier.IsMaterialAlive, CloakMaterialApplier.DestroyMaterial);
+            _renderers.Prune();
             MaybeRefreshMeshCache();
-            ApplyToCachedMeshRenderersCore();
+            _renderers.ApplyAll();
         }
 
-        public void Configure(CloakColor color, bool useCloakShader, float? textureSaturationBoostOverride = null)
+        private void Configure(CloakAppearance appearance)
         {
-            Color = color;
-            UseCloakShader = useCloakShader;
-            _textureSaturationBoostOverride = textureSaturationBoostOverride;
-            CloakSceneScanner.EnsureCreated();
-            CloakSceneScanner.ReleaseEligibleUnderTransform(transform);
-            _meshCacheInvalid = true;
+            _renderers.Configure(appearance);
             RebuildMeshCache();
-            CloakMaterialApplier.InvalidateSubtree(transform);
-            ApplyToCachedMeshRenderersCore();
+            _renderers.ApplyAll();
         }
 
         private void MaybeRefreshMeshCache()
@@ -248,81 +212,33 @@ namespace HornetCloakColor.Client
         {
             _meshCacheInvalid = false;
             _meshRescanCountdown = Mathf.Max(1, CloakDebugConfig.HeroMeshRescanIntervalFrames);
-            _meshCache.Clear();
-            _meshCacheSet.Clear();
-            _meshScratch.Clear();
-
             GetComponentsInChildren(true, _meshScratch);
-            if (_meshScratch.Count == 0) return;
-
-            for (var i = 0; i < _meshScratch.Count; i++)
+            // SSMP PlayerManager.CreateUsername parents the label directly to the player.
+            // Resolve it once per scan, including inactive labels. Object.name allocates
+            // a managed string for every ancestor of every mesh on Unity Mono.
+            var username = transform.Find(SsmpSceneNames.UsernameObjectName);
+            _renderers.BeginScan();
+            foreach (var renderer in _meshScratch)
             {
-                var meshRenderer = _meshScratch[i];
-                if (meshRenderer == null) continue;
-
-                if (IsUnderSsmpUsernameObject(meshRenderer.transform))
-                    continue;
-
-                _meshCache.Add(meshRenderer);
-                _meshCacheSet.Add(meshRenderer);
+                if (renderer != null && !IsUsernameMesh(renderer, username))
+                    _renderers.Register(renderer);
             }
+            _renderers.EndScan();
+            _meshScratch.Clear();
         }
 
-        /// <summary>
-        /// Attack subtrees can appear or activate after the last full scan; tk2d hooks still drive those sprites every frame.
-        /// </summary>
-        private void EnsureMeshRendererTracked(MeshRenderer meshRenderer)
-        {
-            if (meshRenderer == null || IsUnderSsmpUsernameObject(meshRenderer.transform))
-                return;
-
-            if (_meshCacheSet.Add(meshRenderer))
-                _meshCache.Add(meshRenderer);
-        }
-
-        private void ApplyToCachedMeshRenderersCore()
-        {
-            foreach (var meshRenderer in _meshCache)
-            {
-                if (meshRenderer == null)
-                {
-                    _meshCacheInvalid = true;
-                    continue;
-                }
-
-                if (IsUnderSsmpUsernameObject(meshRenderer.transform))
-                    continue;
-
-                CloakMaterialApplier.Apply(
-                    meshRenderer,
-                    sprite: null,
-                    Color,
-                    UseCloakShader,
-                    _materialPool,
-                    _textureSaturationBoostOverride);
-            }
-        }
-
-        /// <summary>Matches <c>SSMP.Game.Client.PlayerManager.UsernameObjectName</c>.</summary>
-        private static bool IsUnderSsmpUsernameObject(Transform t)
-        {
-            for (var p = t; p != null; p = p.parent)
-            {
-                if (p.name == SsmpSceneNames.UsernameObjectName) return true;
-            }
-            return false;
-        }
+        private static bool IsUsernameMesh(MeshRenderer renderer, Transform? username) =>
+            username != null && renderer.transform.IsChildOf(username);
 
         public static CloakRecolor? AttachOrUpdate(
             GameObject? playerObject,
-            CloakColor color,
-            bool useCloakShader,
-            float? textureSaturationBoostOverride = null)
+            CloakAppearance appearance, bool remote = false)
         {
             if (playerObject == null) return null;
             var comp = playerObject.GetComponent<CloakRecolor>();
             if (comp == null) comp = playerObject.AddComponent<CloakRecolor>();
-            comp.Configure(color, useCloakShader, textureSaturationBoostOverride);
+            comp._remote = remote;
+            comp.Configure(appearance);
             return comp;
         }
     }

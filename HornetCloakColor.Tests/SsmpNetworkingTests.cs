@@ -1,10 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Text;
+using System.Collections;
+using System.Reflection;
 using HornetCloakColor.Shared;
 using HornetCloakColor.SSMP.Server;
-using SSMP.Math;
+using SSMP.Api.Client.Networking;
+using ClientAddon = HornetCloakColor.SSMP.Client.ClientAddon;
 using SSMP.Networking.Packet;
 using SSMP.Networking.Packet.Data;
 using Xunit;
@@ -29,11 +30,9 @@ namespace HornetCloakColor.Tests
             Assert.True(sent.IsReliable);
             Assert.False(sent.DropReliableDataIfNewerExists);
 
-            var wire = new MemoryPacket();
-            sent.WriteData(wire);
-
+            var wire = Serialize(sent);
             var received = new PlayerCosmeticsDeltaPacket();
-            received.ReadData(wire.Rewind());
+            received.ReadData(wire);
 
             Assert.Equal(PlayerCosmeticsDeltaPacket.CurrentProtocolVersion, received.ProtocolVersion);
             Assert.Equal((ushort)42, received.PlayerId);
@@ -56,11 +55,9 @@ namespace HornetCloakColor.Tests
                 Cloak = new CloakNetAppearance(new CloakColor(1, 2, 3), 100),
             };
 
-            var wire = new MemoryPacket();
-            sent.WriteData(wire);
-
+            var wire = Serialize(sent);
             var received = new PlayerCosmeticsDeltaPacket();
-            received.ReadData(wire.Rewind());
+            received.ReadData(wire);
 
             Assert.False(received.IsValidVersion);
             Assert.Equal(CosmeticsFlags.HasCloak, received.Flags);
@@ -76,10 +73,9 @@ namespace HornetCloakColor.Tests
                 Cloak = new CloakNetAppearance(new CloakColor(10, 20, 30), 110),
             };
 
-            var wire1 = new MemoryPacket();
-            cloakOnly.WriteData(wire1);
+            var wire1 = Serialize(cloakOnly);
             var rx1 = new PlayerCosmeticsDeltaPacket();
-            rx1.ReadData(wire1.Rewind());
+            rx1.ReadData(wire1);
 
             Assert.Equal(CosmeticsFlags.HasCloak, rx1.Flags);
             Assert.Equal(cloakOnly.Cloak, rx1.Cloak);
@@ -92,10 +88,9 @@ namespace HornetCloakColor.Tests
                 HasCustomUsernameTint = false,
             };
 
-            var wire2 = new MemoryPacket();
-            clearName.WriteData(wire2);
+            var wire2 = Serialize(clearName);
             var rx2 = new PlayerCosmeticsDeltaPacket();
-            rx2.ReadData(wire2.Rewind());
+            rx2.ReadData(wire2);
 
             Assert.Equal(CosmeticsFlags.HasUsername, rx2.Flags);
             Assert.False(rx2.HasCustomUsernameTint);
@@ -126,11 +121,9 @@ namespace HornetCloakColor.Tests
             var snapshot = store.BuildSnapshotExcluding(recipientId: 3);
             Assert.Equal(2, snapshot.Entries.Count);
 
-            var wire = new MemoryPacket();
-            snapshot.WriteData(wire);
-
+            var wire = Serialize(snapshot);
             var decoded = new CosmeticsSnapshotPacket();
-            decoded.ReadData(wire.Rewind());
+            decoded.ReadData(wire);
 
             Assert.Equal(2, decoded.Entries.Count);
             Assert.Contains(decoded.Entries, e => e.PlayerId == 1 && e.Cloak.Color == new CloakColor(220, 56, 72) && e.HasCustomUsernameTint);
@@ -144,11 +137,9 @@ namespace HornetCloakColor.Tests
             Assert.True(sent.IsReliable);
             Assert.True(sent.DropReliableDataIfNewerExists);
 
-            var wire = new MemoryPacket();
-            sent.WriteData(wire);
-
+            var wire = Serialize(sent);
             var received = new ServerUsernameColorRulesPacket();
-            received.ReadData(wire.Rewind());
+            received.ReadData(wire);
 
             Assert.Equal(ServerUsernameColorRulesPacket.CurrentProtocolVersion, received.ProtocolVersion);
             Assert.True(received.CustomUsernameColorsOverrideTeamColors);
@@ -178,12 +169,10 @@ namespace HornetCloakColor.Tests
             Assert.True(collection.IsReliable);
             Assert.False(collection.DropReliableDataIfNewerExists);
 
-            var wire = new MemoryPacket();
-            collection.WriteData(wire);
-
+            var wire = Serialize(collection);
             var decoded = (PacketDataCollection<PlayerCosmeticsDeltaPacket>)
                 PacketFactories.InstantiateForClient(PacketId.CosmeticsDelta);
-            decoded.ReadData(wire.Rewind());
+            decoded.ReadData(wire);
 
             Assert.Equal(2, decoded.DataInstances.Count);
             var p1 = Assert.IsType<PlayerCosmeticsDeltaPacket>(decoded.DataInstances[0]);
@@ -193,6 +182,12 @@ namespace HornetCloakColor.Tests
             Assert.Equal((ushort)2, p2.PlayerId);
             Assert.Equal((byte)150, p2.Cloak.TextureSaturationCenti);
             Assert.Equal(new CloakColor(200, 100, 50), p2.UsernameColor);
+
+            var addon = new ClientAddon(new RegressionReproTests.FakeRuntimeHost());
+            Dispatch(addon, PacketId.CosmeticsDelta, decoded);
+            Assert.Equal(p1.Cloak.Color, addon.GetRemoteMapColorOrDefault(1));
+            Assert.Equal(p2.Cloak.Color, addon.GetRemoteMapColorOrDefault(2));
+            Assert.Equal(p2.UsernameColor, addon.GetRemoteUsernameTintOrNull(2));
         }
 
         [Fact]
@@ -207,67 +202,117 @@ namespace HornetCloakColor.Tests
             Assert.IsType<ServerUsernameColorRulesPacket>(PacketFactories.InstantiateForClient(PacketId.ServerUsernameColorRules));
         }
 
-        private sealed class MemoryPacket : IPacket
+        [Fact]
+        public void RemoteAppearance_PartialUpdatesPreserveOtherFieldsAndDisconnectClearsOwnership()
         {
-            private readonly MemoryStream _stream = new();
-            private readonly BinaryWriter _writer;
-            private readonly BinaryReader _reader;
-
-            public MemoryPacket()
+            var state = new HornetCloakColor.SSMP.Client.RemotePlayerAppearance();
+            var cloak = new CloakNetAppearance(new CloakColor(9, 30, 40), 125);
+            var tint = new CloakColor(140, 80, 60);
+            Assert.True(state.TryApply(new PlayerCosmeticsDeltaPacket
             {
-                _writer = new BinaryWriter(_stream, Encoding.UTF8, leaveOpen: true);
-                _reader = new BinaryReader(_stream, Encoding.UTF8, leaveOpen: true);
-            }
-
-            public MemoryPacket Rewind()
+                Flags = CosmeticsFlags.HasUsername, Revision = 1,
+                HasCustomUsernameTint = true, UsernameColor = tint,
+            }));
+            state.UsernameTinted = true;
+            Assert.True(state.TryApply(new PlayerCosmeticsDeltaPacket
             {
-                _writer.Flush();
-                _stream.Position = 0;
-                return this;
-            }
-
-            public void Write(byte value) => _writer.Write(value);
-            public void Write(ushort value) => _writer.Write(value);
-            public void Write(uint value) => _writer.Write(value);
-            public void Write(ulong value) => _writer.Write(value);
-            public void Write(sbyte value) => _writer.Write(value);
-            public void Write(short value) => _writer.Write(value);
-            public void Write(int value) => _writer.Write(value);
-            public void Write(long value) => _writer.Write(value);
-            public void Write(float value) => _writer.Write(value);
-            public void Write(double value) => _writer.Write(value);
-            public void Write(bool value) => _writer.Write(value);
-            public void Write(string value)
+                Flags = CosmeticsFlags.HasCloak, Revision = 2, Cloak = cloak,
+            }));
+            Assert.Equal(cloak, state.Cloak);
+            Assert.Equal(tint, state.Username);
+            Assert.True(state.TryApply(new PlayerCosmeticsDeltaPacket
             {
-                var bytes = Encoding.UTF8.GetBytes(value);
-                _writer.Write((ushort)bytes.Length);
-                _writer.Write(bytes);
-            }
-            public void Write(Vector2 value) { _writer.Write(value.X); _writer.Write(value.Y); }
-            public void Write(Vector3 value) { _writer.Write(value.X); _writer.Write(value.Y); _writer.Write(value.Z); }
-            public void WriteBitFlag<TEnum>(ISet<TEnum> set) where TEnum : Enum => throw new NotSupportedException();
-            public void Write(byte[] values) => _writer.Write(values);
+                Flags = CosmeticsFlags.HasUsername, Revision = 3, HasCustomUsernameTint = false,
+            }));
+            Assert.Null(state.Username);
+            Assert.Equal(cloak, state.Cloak);
+            Assert.True(state.UsernameTinted); // The visual still needs restoring.
+            state.Disconnect();
+            Assert.Null(state.Cloak);
+            Assert.False(state.UsernameTinted);
+        }
 
-            public byte ReadByte() => _reader.ReadByte();
-            public ushort ReadUShort() => _reader.ReadUInt16();
-            public uint ReadUInt() => _reader.ReadUInt32();
-            public ulong ReadULong() => _reader.ReadUInt64();
-            public sbyte ReadSByte() => _reader.ReadSByte();
-            public short ReadShort() => _reader.ReadInt16();
-            public int ReadInt() => _reader.ReadInt32();
-            public long ReadLong() => _reader.ReadInt64();
-            public float ReadFloat() => _reader.ReadSingle();
-            public double ReadDouble() => _reader.ReadDouble();
-            public bool ReadBool() => _reader.ReadBoolean();
-            public string ReadString()
+        [Fact]
+        public void Disconnect_BlocksLateSnapshotsAndKeepsRevisionAcrossIdReuse()
+        {
+            var addon = new ClientAddon(new RegressionReproTests.FakeRuntimeHost());
+            var store = new PlayerCosmeticsStore();
+            PlayerCosmeticsDeltaPacket Update(byte red) => store.ApplyDelta(7, new PlayerCosmeticsDeltaPacket
             {
-                var len = _reader.ReadUInt16();
-                return Encoding.UTF8.GetString(_reader.ReadBytes(len));
-            }
-            public Vector2 ReadVector2() => new(_reader.ReadSingle(), _reader.ReadSingle());
-            public Vector3 ReadVector3() => new(_reader.ReadSingle(), _reader.ReadSingle(), _reader.ReadSingle());
-            public ISet<TEnum> ReadBitFlag<TEnum>() where TEnum : Enum => throw new NotSupportedException();
-            public byte[] ReadBytes(int length) => _reader.ReadBytes(length);
+                Flags = CosmeticsFlags.AllKnown,
+                Cloak = new CloakNetAppearance(new CloakColor(red, 20, 30), 100),
+                HasCustomUsernameTint = true,
+                UsernameColor = new CloakColor(red, 40, 50),
+            });
+
+            var original = Update(10);
+            addon.ApplyIncomingDelta(original);
+            Update(20);
+            var delayed = store.BuildSnapshotExcluding(8);
+            store.RemovePlayer(7);
+            addon.ForgetPlayer(7);
+            Dispatch(addon, PacketId.CosmeticsSnapshot, delayed);
+            Assert.Equal(CloakColor.Default, addon.GetRemoteMapColorOrDefault(7));
+            Assert.Null(addon.GetRemoteUsernameTintOrNull(7));
+
+            addon.MarkPlayerConnected(7);
+            addon.ApplyIncomingDelta(original);
+            Dispatch(addon, PacketId.CosmeticsSnapshot, delayed);
+            Assert.Equal(CloakColor.Default, addon.GetRemoteMapColorOrDefault(7));
+            var current = Update(30);
+            addon.ApplyIncomingDelta(current);
+            Assert.Equal(current.Cloak.Color, addon.GetRemoteMapColorOrDefault(7));
+        }
+
+        [Fact]
+        public void EarlyLiveDelta_CanBeRetriedAfterConnect_AndLocalDisconnectCancelsReapplies()
+        {
+            var host = new RegressionReproTests.FakeRuntimeHost();
+            var addon = new ClientAddon(host);
+            var update = new PlayerCosmeticsDeltaPacket
+            {
+                PlayerId = 7, Revision = 20, Flags = CosmeticsFlags.HasCloak,
+                Cloak = new CloakNetAppearance(new CloakColor(4, 5, 6), 100),
+            };
+            addon.ForgetPlayer(7);
+            addon.ApplyIncomingDelta(update);
+            Assert.Equal(CloakColor.Default, addon.GetRemoteMapColorOrDefault(7));
+            addon.MarkPlayerConnected(7);
+            addon.ApplyIncomingDelta(update);
+            Assert.Equal(update.Cloak.Color, addon.GetRemoteMapColorOrDefault(7));
+            addon.OnDisconnected();
+            Assert.True(host.ReappliesCancelled);
+            Assert.Equal(CloakColor.Default, addon.GetRemoteMapColorOrDefault(7));
+        }
+
+        // SSMP exposes IPacket publicly but keeps the wire implementation internal.
+        private static IPacket Serialize(IPacketData data)
+        {
+            var type = typeof(IPacket).Assembly.GetType("SSMP.Networking.Packet.Packet", throwOnError: true)!;
+            var writer = (IPacket)Activator.CreateInstance(type)!;
+            data.WriteData(writer);
+            var bytes = (byte[])type.GetMethod("ToArray")!.Invoke(writer, null)!;
+            return (IPacket)Activator.CreateInstance(type, bytes)!;
+        }
+
+        // Use the real receiver's generic cast and PacketManager's collection expansion.
+        // Invoke the registered delegates synchronously in place of Unity's main-thread queue.
+        private static void Dispatch(ClientAddon addon, PacketId id, IPacketData data)
+        {
+            var ssmp = typeof(IPacket).Assembly;
+            var receiverType = ssmp.GetType("SSMP.Api.Client.Networking.ClientAddonNetworkReceiver`1", true)!
+                .MakeGenericType(typeof(PacketId));
+            var receiver = (IClientAddonNetworkReceiver<PacketId>)Activator.CreateInstance(receiverType, addon, null)!;
+            addon.RegisterPacketHandlers(receiver);
+            var handlers = (IDictionary)receiverType.BaseType!
+                .GetField("PacketHandlers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(receiver)!;
+
+            var unpack = ssmp.GetType("SSMP.Networking.Packet.PacketManager", true)!
+                .GetMethod("UnpackPacketDataDict", BindingFlags.Static | BindingFlags.NonPublic)!
+                .MakeGenericMethod(typeof(byte));
+            var packets = new Dictionary<byte, IPacketData> { [(byte)id] = data };
+            Action<byte, IPacketData> deliver = (key, entry) => ((Delegate)handlers[key]!).DynamicInvoke(entry);
+            unpack.Invoke(null, new object[] { packets, deliver });
         }
     }
 }

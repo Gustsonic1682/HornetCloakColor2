@@ -42,27 +42,32 @@ o0.xyz = r0.xyz * r1.www;                     // premultiply
 o0.w = r1.w;
 ```
 
-## Implications for CloakHueShift
+## Hero lighting in Silksong build 33404
 
-1. Flash is a **final-stage lerp toward `_FlashColor` by `_FlashAmount`**, after base color is computed.
-2. Output uses **premultiplied alpha** (`rgb *= a`).
-3. Full ColorFlash also has hue-shift / desaturate / ambient / black-thread branches (larger variants).
-   For hit-flash parity, only the flash lerp + premultiply are required.
-4. There is **no cloak mask texture** in ColorFlash — mask-based cloak recolor cannot be done by
-   staying on ColorFlash alone without adding a new texture input (i.e. forking).
+In Tut_01, the hero's ColorFlash material enables both `IS_CHARACTER` and
+`IS_HERO`. Its Windows fragment program (blob 98) matches the earlier
+`dxbc_051` program byte for byte. The unlit example above omits this lighting.
 
-## CloakHueShift flash fragment (option D — implemented in 1.16.0)
+1. Multiply the vertex color by `_Color` and, for heroes and characters,
+   `_CharacterTintColor`. The game can supply the latter through a property block.
+2. Recolor masked texels and multiply by the interpolated tint.
+3. For heroes, blend 40% toward RGB multiplied by `UNITY_LIGHTMODEL_AMBIENT.rgb`.
+   Unity already doubles `glstate_lightmodel_ambient` in this macro. Other characters
+   use 50% or their authored `_AmbientLerp` when `CAN_LERP_AMBIENT` is enabled.
+4. Apply the scene global `_HeroDesaturation` to heroes. Keep it out of the
+   material Properties block so scene changes reach existing clones. Apply
+   `_Desaturation` separately for `CAN_DESATURATE`. Each step blends toward
+   `saturate(dot(rgb, float3(0.22, 0.707, 0.071)))`.
+5. Apply the hit flash, premultiply by alpha, and use `Blend One OneMinusSrcAlpha`.
 
-```hlsl
-// after cloak HSV recolor:
-finalRgb *= IN.color.rgb;
-float alpha = tex.a * IN.color.a;
-finalRgb = lerp(finalRgb, _FlashColor.rgb, saturate(_FlashAmount));
-outCol.rgb = finalRgb; // straight alpha (SrcAlpha OneMinusSrcAlpha)
-outCol.a = alpha;
-```
+The game also contains specialized variants for effects such as black thread,
+contrast and hue shift. This reconstruction targets the normal hero lighting path.
 
-Vanilla ColorFlash also does `rgb *= alpha` (premultiply) for `One OneMinusSrcAlpha` blends.
-CloakHueShift keeps straight alpha to avoid regressing existing cloak materials.
+## In-game regression check
 
-**Status:** source + Windows/Linux/macOS AssetBundles rebaked; embedded in 1.16.0 Release build.
+Freeze an idle frame in Tut_01. Capture Default, a custom preset, and the same
+preset with the renderer's `_Strength` set to zero. At zero strength compare the
+whole sprite with Default, including antialiased edges. At full strength compare
+the head and verify the cloak changes. Repeat with a nonzero flash amount,
+a character tint override and a nonzero global hero desaturation. Restore the
+original settings before resuming gameplay.

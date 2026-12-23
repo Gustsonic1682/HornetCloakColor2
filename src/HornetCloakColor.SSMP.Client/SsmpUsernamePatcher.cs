@@ -104,7 +104,11 @@ namespace HornetCloakColor.SSMP.Client
         {
             if (!_tintedLocalUsername) return;
             _tintedLocalUsername = false;
+            RestoreLocalTeamColor(host);
+        }
 
+        private static void RestoreLocalTeamColor(ICloakRuntimeHost host)
+        {
             var hero = HeroController.SilentInstance;
             if (hero == null) return;
 

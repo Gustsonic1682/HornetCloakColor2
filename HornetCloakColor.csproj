@@ -10,6 +10,7 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants Condition="'$(ProfileScanner)' == 'true'">$(DefineConstants);PROFILE_SCANNER</DefineConstants>
     <EnableNETAnalyzers>True</EnableNETAnalyzers>
     <AnalysisMode>recommended</AnalysisMode>
     <NoWarn>$(NoWarn);MSB3270</NoWarn>
@@ -36,6 +37,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="src/MaskCompiler/MaskCompiler.csproj" ReferenceOutputAssembly="false"
+                      SkipGetTargetFrameworkProperties="true" Private="false" />
+    <EmbeddedResource Include="$(IntermediateOutputPath)CloakMasks.bin" LogicalName="CloakMasks.bin" />
+    <MaskSource Include="CloakMasks/**/*.png" Exclude="CloakMasks/**/*-original.png" />
     <Compile Remove="src/**;HornetCloakColor.Tests/**" />
     <None Remove="src/**;HornetCloakColor.Tests/**" />
     <EmbeddedResource Remove="src/**;HornetCloakColor.Tests/**" />
@@ -73,7 +78,7 @@
   <!--
   Embed platform-specific cloak-tint shader bundles (Unity builds differ per OS).
   Logical names match CloakShaderManager (windows|linux|mac/cloakshader.bundle).
-  If no bundle is present in a dev build, cloak-only mode falls back to vertex tint.
+  If no bundle is present in a dev build, the game keeps its original materials.
   Release Thunderstore packaging requires all three platform bundles.
   -->
   <ItemGroup Condition="Exists('Resources/windows/cloakshader.bundle')">
@@ -91,8 +96,12 @@
       <LogicalName>mac/cloakshader.bundle</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
+  <Target Name="CompileMasks" BeforeTargets="CoreCompile" Inputs="@(MaskSource);src/MaskCompiler/bin/$(Configuration)/net10.0/MaskCompiler.dll" Outputs="$(IntermediateOutputPath)CloakMasks.bin">
+    <Exec Command="dotnet &quot;src/MaskCompiler/bin/$(Configuration)/net10.0/MaskCompiler.dll&quot; CloakMasks &quot;$(IntermediateOutputPath)CloakMasks.bin&quot;" />
+  </Target>
+
   <Target Name="WarnIfShaderBundleMissing" BeforeTargets="CoreCompile" Condition="!Exists('Resources/windows/cloakshader.bundle') Or !Exists('Resources/linux/cloakshader.bundle') Or !Exists('Resources/mac/cloakshader.bundle')">
-    <Message Importance="High" Text="One or more cloak shader bundles are missing under Resources/ (windows|linux|mac/cloakshader.bundle). Dev builds fall back to vertex tint; Thunderstore packaging requires all three." />
+    <Message Importance="High" Text="One or more cloak shader bundles are missing under Resources/ (windows|linux|mac/cloakshader.bundle). Dev builds keep original materials when the platform bundle is unavailable; Thunderstore packaging requires all three." />
   </Target>
 
   <Target Name="BuildSSMPSatellites" BeforeTargets="CopyAndPackageMod" Condition="'$(_HasSsmpDll)' == 'true'">

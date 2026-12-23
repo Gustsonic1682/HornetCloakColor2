@@ -8,7 +8,6 @@ namespace HornetCloakColor.Protocol
     {
         RestoreVanilla = 0,
         ApplyCloakShader,
-        ApplyVertexTint,
     }
 
     /// <summary>
@@ -51,13 +50,9 @@ namespace HornetCloakColor.Protocol
 
         public static CloakApplyIntent DecideIntent(CloakColor color, bool hasCloakShader, bool hasMask)
         {
-            if (color.Equals(CloakColor.Default))
-                return CloakApplyIntent.RestoreVanilla;
-
-            if (hasCloakShader)
-                return hasMask ? CloakApplyIntent.ApplyCloakShader : CloakApplyIntent.RestoreVanilla;
-
-            return CloakApplyIntent.ApplyVertexTint;
+            return !color.Equals(CloakColor.Default) && hasCloakShader && hasMask
+                ? CloakApplyIntent.ApplyCloakShader
+                : CloakApplyIntent.RestoreVanilla;
         }
 
         public bool TryGetSourceMaterial(TMat material, out TMat source) =>
@@ -148,9 +143,14 @@ namespace HornetCloakColor.Protocol
 
         private readonly Dictionary<int, State> _byTargetId = new();
 
+        // Never reuse the previous token when a pooled body is cancelled and rescheduled.
+        private int _generation;
+
+        public void Cancel(int targetId) => _byTargetId.Remove(targetId);
+
         public int Register(int targetId, CloakNetAppearance appearance)
         {
-            var nextGen = _byTargetId.TryGetValue(targetId, out var prev) ? prev.Generation + 1 : 1;
+            var nextGen = unchecked(++_generation);
             _byTargetId[targetId] = new State(nextGen, appearance);
             return nextGen;
         }

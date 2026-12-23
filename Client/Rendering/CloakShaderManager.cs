@@ -61,7 +61,7 @@ namespace HornetCloakColor.Client
             if (osBundle == null)
             {
                 Log.Warn("Cloak shader bundle not loaded (unsupported OS — expected Windows, Linux, or macOS). " +
-                         "Cloak-only recolor disabled; falling back to whole-character tint.");
+                         "Keeping original materials.");
                 return;
             }
 
@@ -69,7 +69,7 @@ namespace HornetCloakColor.Client
             if (stream == null)
             {
                 Log.Warn($"Cloak shader bundle not embedded ({osBundle}). " +
-                         "Cloak-only recolor disabled; falling back to whole-character tint.");
+                         "Keeping original materials.");
                 return;
             }
 
@@ -97,6 +97,12 @@ namespace HornetCloakColor.Client
             }
 
             _shader = TryLoadCloakHueShift(_bundle);
+            if (_shader != null && !_shader.isSupported)
+            {
+                Log.Warn($"Cloak shader unsupported on {SystemInfo.graphicsDeviceType}. Keeping original materials.");
+                _shader = null;
+                return;
+            }
             if (_shader != null)
                 Log.Info($"Loaded cloak shader '{_shader.name}' from embedded bundle.");
             else

@@ -36,7 +36,7 @@ namespace HornetCloakColor.Tests
                 CloakApplyIntent.ApplyCloakShader,
                 CloakMaterialPool<FakeMaterial>.DecideIntent(color, hasCloakShader: true, hasMask: true));
             Assert.Equal(
-                CloakApplyIntent.ApplyVertexTint,
+                CloakApplyIntent.RestoreVanilla,
                 CloakMaterialPool<FakeMaterial>.DecideIntent(color, hasCloakShader: false, hasMask: false));
         }
 

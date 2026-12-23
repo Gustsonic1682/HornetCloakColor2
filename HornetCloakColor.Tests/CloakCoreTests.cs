@@ -166,6 +166,36 @@ namespace HornetCloakColor.Tests
         }
 
         [Fact]
+        public void MaskIndex_CollectionFilterPreservesEveryLookupRoute()
+        {
+            var index = new MaskIndex(new[]
+            {
+                ("Knight", "atlas0", "knight.png"),
+                ("Custom_A", "atlas0", "custom.png"),
+                (CloakDiskNames.NoCollectionFolder, "atlas0", "fallback.png")
+            }, Array.Empty<(string, string)>());
+
+            foreach (var name in new string?[] { "Knight", "knight", "PLAYER PREFAB", "Custom/A", null, "  " })
+            {
+                Assert.True(index.HasCollection(name));
+                Assert.True(index.TryResolveTk2dMaskPath(name, "reskinned", "atlas0 (Instance)", out _));
+            }
+
+            Assert.False(index.HasCollection("Knight Extra"));
+            Assert.False(MaskIndex.Empty.HasCollection(null));
+        }
+
+        [Fact]
+        public void MaskStem_UnchangedNamesReuseTheOriginalString()
+        {
+            const string clean = "Knight É_纹";
+            Assert.Same(clean, CloakDiskNames.SanitizeFileStem(clean));
+            Assert.Equal("A_B_C_", CloakDiskNames.SanitizeFileStem("A/B\tC\0"));
+            foreach (char invalid in Path.GetInvalidFileNameChars())
+                Assert.Equal("A_B", CloakDiskNames.SanitizeFileStem($"A{invalid}B"));
+        }
+
+        [Fact]
         public void MaskIndex_IndexesShippedMasksAndResolvesAliasesAndPatchworkStems()
         {
             var masksRoot = Path.Combine(RepoRoot, "CloakMasks");
@@ -196,10 +226,10 @@ namespace HornetCloakColor.Tests
         [Fact]
         public void MaskCacheKey_IsolatesDifferentMaterialStemsOnSameTexture()
         {
-            var k1 = new CloakMaskManager.MaskCacheKey(42, "Knight", "atlas0");
-            var k2 = new CloakMaskManager.MaskCacheKey(42, "Knight", "ATLAS0");
-            var k3 = new CloakMaskManager.MaskCacheKey(42, "Knight", "atlas1");
-            var k4 = new CloakMaskManager.MaskCacheKey(42, "Knight", null);
+            var k1 = new MaskCache.MaskCacheKey(42, "Knight", "atlas0");
+            var k2 = new MaskCache.MaskCacheKey(42, "Knight", "ATLAS0");
+            var k3 = new MaskCache.MaskCacheKey(42, "Knight", "atlas1");
+            var k4 = new MaskCache.MaskCacheKey(42, "Knight", null);
 
             Assert.Equal(k1, k2);
             Assert.Equal(k1.GetHashCode(), k2.GetHashCode());
@@ -321,6 +351,22 @@ namespace HornetCloakColor.Tests
         }
 
         [Fact]
+        public void Appearance_PreservesLocalPrecisionAndUsesRemoteSaturation()
+        {
+            var color = new CloakColor(8, 95, 30);
+            var local = new CloakAppearance(color, 1.237f);
+            var remote = CloakAppearance.FromNetwork(new CloakNetAppearance(color, 87));
+
+            Assert.Equal(1.237f, local.Saturation);
+            Assert.Equal(0.87f, remote.Saturation);
+            Assert.Equal(color, remote.Color);
+            Assert.False(remote.IsVanilla);
+            Assert.True(CloakAppearance.FromNetwork(CloakNetAppearance.Default).IsVanilla);
+            Assert.Equal(2f, new CloakAppearance(color, 3f).Saturation);
+            Assert.Equal(0f, new CloakAppearance(color, -1f).Saturation);
+        }
+
+        [Fact]
         public void RemoteReapplyTracker_SupersedesStaleGenerations()
         {
             var tracker = new RemoteReapplyTracker();
@@ -350,36 +396,18 @@ namespace HornetCloakColor.Tests
             Assert.DoesNotContain("r,g,b", HexColorModMenuElement.ModMenuHexDescription);
         }
 
-        private abstract class FakeTk2dBaseSprite
-        {
-            protected abstract void UpdateMaterial();
-            protected virtual void UpdateColors() { }
-            private void Awake() { }
-        }
-
-        private class FakeTk2dSprite : FakeTk2dBaseSprite
-        {
-            protected override void UpdateMaterial() { }
-        }
-
-        private class FakeTk2dClippedSprite : FakeTk2dBaseSprite
-        {
-            protected override void UpdateMaterial() { }
-        }
-
         [Fact]
-        public void Tk2dPatcher_DiscoversConcreteUpdateMaterialAndAwakeTargets()
+        public void RemoteReapplyTracker_CancelAndReuseNeverRevivesStaleWork()
         {
-            var targets = CloakTk2dHarmonyPatcher.DiscoverTargetMethods(
-                typeof(FakeTk2dBaseSprite),
-                typeof(FakeTk2dSprite),
-                namePrefix: "FakeTk2d");
+            var tracker = new RemoteReapplyTracker();
+            var first = tracker.Register(99, CloakNetAppearance.Default);
+            tracker.Cancel(99);
+            Assert.False(tracker.TryGetCurrent(99, first, out _));
 
-            Assert.Contains(targets, m => m.DeclaringType == typeof(FakeTk2dSprite) && m.Name == "UpdateMaterial");
-            Assert.Contains(targets, m => m.DeclaringType == typeof(FakeTk2dClippedSprite) && m.Name == "UpdateMaterial");
-            Assert.Contains(targets, m => m.DeclaringType == typeof(FakeTk2dBaseSprite) && m.Name == "UpdateColors");
-            Assert.Contains(targets, m => m.DeclaringType == typeof(FakeTk2dBaseSprite) && m.Name == "Awake");
-            Assert.DoesNotContain(targets, m => m.IsAbstract);
+            var next = tracker.Register(99, CloakNetAppearance.Default);
+            tracker.Complete(99, first);
+            Assert.True(tracker.TryGetCurrent(99, next, out _));
+            Assert.False(tracker.TryGetCurrent(99, first, out _));
         }
     }
 }

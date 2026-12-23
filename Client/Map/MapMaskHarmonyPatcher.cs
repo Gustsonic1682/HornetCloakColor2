@@ -99,9 +99,12 @@ namespace HornetCloakColor.Client
             }
         }
 
+        internal static FieldInfo? FindCompassField(Type type) =>
+            type.GetField("compassIcon", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+
         private static Transform? ResolveWideMapCompassIcon(object instance)
         {
-            var compassField = instance.GetType().GetField("compassIcon", BindingFlags.Public | BindingFlags.Instance);
+            var compassField = FindCompassField(instance.GetType());
             if (compassField?.GetValue(instance) is Transform fieldTransform && fieldTransform != null)
                 return fieldTransform;
 

@@ -212,13 +212,11 @@ namespace HornetCloakColor.Tests
         [Fact]
         public void ClientSender_AlwaysSendsFullState_SurvivingSsmpLastWriteWinsOverwrite()
         {
-            // Model SSMP UpdateManager.cs:580: pending single packets overwrite by PacketId within a tick.
-            var pendingSingleByPacketId = new Dictionary<PacketId, IPacketData>();
             var fakeClientApi = new FakeClientApi(isConnected: true);
-            var fakeSender = new FakeClientNetworkSender(pendingSingleByPacketId);
+            var queue = new SsmpUpdateQueue();
             var host = new FakeRuntimeHost();
 
-            var sender = new ClientCosmeticsSender(fakeClientApi, fakeSender, host);
+            var sender = new ClientCosmeticsSender(fakeClientApi, queue, host);
             var blue = new CloakNetAppearance(new CloakColor(64, 148, 230), 125);
             var goldName = new CloakColor(232, 190, 64);
 
@@ -226,7 +224,7 @@ namespace HornetCloakColor.Tests
             sender.TrySendFullLocalState(blue, hasCustomUsernameTint: false, CloakColor.Default);
             sender.TrySendFullLocalState(blue, hasCustomUsernameTint: true, goldName);
 
-            var queued = Assert.IsType<PlayerCosmeticsDeltaPacket>(pendingSingleByPacketId[PacketId.CosmeticsDelta]);
+            var queued = Assert.IsType<PlayerCosmeticsDeltaPacket>(queue.Pending(PacketId.CosmeticsDelta));
             Assert.Equal((uint)2, queued.Revision);
             Assert.Equal(CosmeticsFlags.AllKnown, queued.Flags);
             Assert.Equal(blue, queued.Cloak);
@@ -235,7 +233,7 @@ namespace HornetCloakColor.Tests
 
             sender.ResetSequence();
             sender.TrySendFullLocalState(blue, hasCustomUsernameTint: true, goldName);
-            var afterReset = Assert.IsType<PlayerCosmeticsDeltaPacket>(pendingSingleByPacketId[PacketId.CosmeticsDelta]);
+            var afterReset = Assert.IsType<PlayerCosmeticsDeltaPacket>(queue.Pending(PacketId.CosmeticsDelta));
             Assert.Equal((uint)1, afterReset.Revision);
         }
 
@@ -578,21 +576,38 @@ namespace HornetCloakColor.Tests
                 throw new NotSupportedException();
         }
 
-        private sealed class FakeClientNetworkSender : IClientAddonNetworkSender<PacketId>
+        // Forward to the same SSMP queue as SendSingleData without opening a transport.
+        private sealed class SsmpUpdateQueue : IClientAddonNetworkSender<PacketId>
         {
-            private readonly Dictionary<PacketId, IPacketData> _pending;
-            public FakeClientNetworkSender(Dictionary<PacketId, IPacketData> pending) => _pending = pending;
+            private const byte AddonId = 1;
+            private readonly object _manager = Activator.CreateInstance(typeof(IPacket).Assembly
+                .GetType("SSMP.Networking.Client.ClientUpdateManager", throwOnError: true)!)!;
 
             public void SendSingleData(PacketId packetId, IPacketData packetData) =>
-                _pending[packetId] = packetData;
+                _manager.GetType().GetMethod("SetAddonData")!.Invoke(_manager, new object[]
+                {
+                    AddonId, (byte)packetId, (byte)Enum.GetValues<PacketId>().Length, packetData
+                });
+
+            public IPacketData Pending(PacketId id)
+            {
+                var update = _manager.GetType()
+                    .GetProperty("CurrentUpdatePacket", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(_manager)!;
+                object?[] args = { AddonId, null };
+                Assert.True((bool)update.GetType().GetMethod("TryGetSendingAddonPacketData")!.Invoke(update, args)!);
+                var addon = args[1]!;
+                var packets = (Dictionary<byte, IPacketData>)addon.GetType().GetProperty("PacketData")!.GetValue(addon)!;
+                return packets[(byte)id];
+            }
 
             public void SendCollectionData<TPacketData>(PacketId packetId, TPacketData packetData)
-                where TPacketData : IPacketData, new() { }
+                where TPacketData : IPacketData, new() => throw new NotSupportedException();
 
-            public void SendChunkData(PacketId packetId, IPacketData packetData) { }
+            public void SendChunkData(PacketId packetId, IPacketData packetData) => throw new NotSupportedException();
         }
 
-        private sealed class FakeRuntimeHost : ICloakRuntimeHost
+        internal sealed class FakeRuntimeHost : ICloakRuntimeHost
         {
             public CloakNetAppearance GetLocalCloakAppearance() => CloakNetAppearance.Default;
             public bool IsLocalUsernameTintDisabled => true;
@@ -600,6 +615,8 @@ namespace HornetCloakColor.Tests
             public bool LogMapIconDiagnostics => false;
             public bool IsPluginLoaded(string pluginGuid) => false;
             public void ApplyRemoteCloak(UnityEngine.GameObject playerObject, CloakNetAppearance appearance, bool scheduleReapply) { }
+            public bool ReappliesCancelled { get; private set; }
+            public void CancelAllRemoteCloakReapplies() => ReappliesCancelled = true;
             public void CancelRemoteCloakReapply(UnityEngine.GameObject playerObject) { }
             public void AttachRemoteMapMaskTint(UnityEngine.GameObject iconObject, ushort playerId, CloakColor color) { }
             public void SetRemoteMapColor(ushort playerId, CloakColor color) { }

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ModRoot Condition="'$(ModRoot)' == ''">../..</ModRoot>
+    <DefineConstants Condition="'$(Baseline)' == 'true'">BASELINE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Bench.cs" />
+    <ProjectReference Include="$(ModRoot)/src/HornetCloakColor.Protocol/HornetCloakColor.Protocol.csproj" />
+    <Compile Include="$(ModRoot)/Shared/SsmpSceneNames.cs" />
+    <Compile Condition="'$(Baseline)' == 'true'" Include="$(ModRoot)/Client/CloakMaterialApplier.cs;$(ModRoot)/Client/CloakRecolor.cs" />
+    <Compile Condition="'$(Baseline)' != 'true'" Include="$(ModRoot)/Client/Rendering/CloakMaterialApplier.cs;$(ModRoot)/Client/Rendering/CloakRecolor.cs;$(ModRoot)/Client/Rendering/CloakRendererRegistry.cs;$(ModRoot)/Client/Rendering/CloakAppearance.cs" />
+  </ItemGroup>
+</Project>

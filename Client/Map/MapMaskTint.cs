@@ -68,7 +68,7 @@ namespace HornetCloakColor.Client
         {
             if (_networkPlayerId.HasValue && _networkPlayerId.Value != networkPlayerId)
             {
-                PlayerMapMaskTintRegistry.Unregister(_networkPlayerId.Value);
+                PlayerMapMaskTintRegistry.Unregister(_networkPlayerId.Value, this);
             }
             LocalInstances.Remove(this);
             _networkPlayerId = networkPlayerId;
@@ -81,7 +81,7 @@ namespace HornetCloakColor.Client
         {
             if (_networkPlayerId.HasValue)
             {
-                PlayerMapMaskTintRegistry.Unregister(_networkPlayerId.Value);
+                PlayerMapMaskTintRegistry.Unregister(_networkPlayerId.Value, this);
                 _networkPlayerId = null;
             }
             LocalInstances.Add(this);
@@ -242,7 +242,7 @@ namespace HornetCloakColor.Client
         {
             if (_networkPlayerId.HasValue)
             {
-                PlayerMapMaskTintRegistry.Unregister(_networkPlayerId.Value);
+                PlayerMapMaskTintRegistry.Unregister(_networkPlayerId.Value, this);
             }
             LocalInstances.Remove(this);
             ClearTargets();
@@ -264,7 +264,14 @@ namespace HornetCloakColor.Client
 
         internal static void Register(ushort id, MapMaskTint tint) => ByPlayer[id] = tint;
 
-        internal static void Unregister(ushort id) => ByPlayer.Remove(id);
+        internal static void Unregister(ushort id, MapMaskTint owner)
+        {
+            // Unity can destroy an old marker after SSMP has registered its replacement.
+            if (ByPlayer.TryGetValue(id, out var current) && ReferenceEquals(current, owner))
+                ByPlayer.Remove(id);
+        }
+
+        internal static void RemovePlayer(ushort id) => ByPlayer.Remove(id);
 
         internal static void Clear() => ByPlayer.Clear();
 

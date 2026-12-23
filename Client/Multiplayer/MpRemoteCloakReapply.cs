@@ -7,8 +7,8 @@ using UnityEngine;
 namespace HornetCloakColor.Client
 {
     /// <summary>
-    /// Remote SSMP bodies run through <c>SSMP.Game.Client.PlayerManager.SpawnPlayer</c> skin setup and
-    /// tk2d initialization after our tint runs; materials can be reset on subsequent frames. Reapply over several
+    /// SSMP sets up the skin before PlayerEnterSceneEvent. Later animation or skin updates
+    /// can still replace materials. Reapply over several
     /// frames so cloak shader + masks stick. Supersedes any in-flight reapply for the same remote player so
     /// rapid slider/color updates never stomp newer colors with older snapshots.
     /// </summary>
@@ -35,6 +35,16 @@ namespace HornetCloakColor.Client
             ActiveCoroutines[id] = co;
         }
 
+        internal static void CancelAll()
+        {
+            Tracker.Clear();
+            var plugin = HornetCloakColorPlugin.Instance;
+            if (plugin != null)
+                foreach (var coroutine in ActiveCoroutines.Values)
+                    if (coroutine != null) plugin.StopCoroutine(coroutine);
+            ActiveCoroutines.Clear();
+        }
+
         internal static void Cancel(GameObject? playerObject)
         {
             if (playerObject == null) return;
@@ -48,8 +58,7 @@ namespace HornetCloakColor.Client
                 ActiveCoroutines.Remove(id);
             }
 
-            // Bump generation so any racing step immediately exits.
-            Tracker.Register(id, CloakNetAppearance.Default);
+            Tracker.Cancel(id);
         }
 
         private static IEnumerator ReapplyRoutine(GameObject playerObject, int targetId, int generation)
@@ -62,14 +71,10 @@ namespace HornetCloakColor.Client
                 const int passes = 5;
                 for (var i = 0; i < passes; i++)
                 {
-                    if (!playerObject || !Tracker.TryGetCurrent(targetId, generation, out var appearance))
+                    if (!playerObject || !playerObject.activeInHierarchy || !Tracker.TryGetCurrent(targetId, generation, out var appearance))
                         yield break;
 
-                    CloakColorApplier.Apply(
-                        playerObject,
-                        appearance.Color,
-                        appearance.TextureSaturationMultiplier);
-                    playerObject.GetComponent<CloakRecolor>()?.ForceHierarchyRefresh();
+                    CloakColorApplier.ApplyRemote(playerObject, appearance);
                     yield return null;
                 }
             }

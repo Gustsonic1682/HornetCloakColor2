@@ -34,7 +34,7 @@ namespace HornetCloakColor
             // Bind [Debug] to a separate cfg file because Silksong.ModMenu renders all entries on plugin.Config.
             var debugConfigPath = System.IO.Path.Combine(Paths.ConfigPath, "hornet.cloak.color.debug.cfg");
             CloakDebugConfig.Bind(new BepInEx.Configuration.ConfigFile(debugConfigPath, saveOnInit: true));
-            CloakMaskManager.InitializeIndex();
+            MaskResolver.InitializeIndex();
             CloakSpritesheetOverlay.EnsureCreated();
 
             var sweepDelays = CloakDebugConfig.MissingMaskDumpAllowlistSweepDelaysSec;
@@ -45,7 +45,7 @@ namespace HornetCloakColor
 
             ColorConfig = new CloakColorConfig(Config);
             UsernameColorConfig = new UsernameColorConfig(Config);
-            CloakColorApplier.SetLocalSceneColor(ColorConfig.EffectiveColor);
+            ApplyLocalAppearance(null, ColorConfig.EffectiveColor);
 
             MapMaskHarmonyPatcher.Apply();
             CloakTk2dHarmonyPatcher.Apply();
@@ -69,16 +69,16 @@ namespace HornetCloakColor
                 if (sec > 0f)
                     yield return new WaitForSecondsRealtime(sec);
 
-                CloakMaskManager.SweepAllowlistedLoadedTexturesForMissingMaskDumps();
+                MaskAuthoring.SweepAllowlistedLoadedTexturesForMissingMaskDumps();
             }
         }
 
+        private void ApplyLocalAppearance(HeroController? hero, CloakColor color) =>
+            CloakColorApplier.ApplyLocal(hero, new CloakAppearance(color, ColorConfig.TextureSaturationBoost.Value));
+
         private void OnHeroInstanceSet(HeroController hero)
         {
-            var color = ColorConfig.EffectiveColor;
-            CloakColorApplier.Apply(hero.gameObject, color);
-            CloakColorApplier.SetLocalSceneColor(color);
-
+            ApplyLocalAppearance(hero, ColorConfig.EffectiveColor);
             PushLocalCosmeticsToSsmp();
         }
 
@@ -94,11 +94,7 @@ namespace HornetCloakColor
 
         private void ApplyAndSyncLocalCloak(CloakColor color)
         {
-            if (HeroController.SilentInstance != null)
-                CloakColorApplier.Apply(HeroController.SilentInstance.gameObject, color);
-
-            CloakColorApplier.SetLocalSceneColor(color);
-
+            ApplyLocalAppearance(HeroController.SilentInstance, color);
             LocalMapMaskTint.Refresh(global::GameManager.instance?.gameMap, color);
             MapMaskTint.BroadcastLocalColor(color);
 
@@ -136,10 +132,12 @@ namespace HornetCloakColor
         {
             if (playerObject == null) return;
 
-            CloakColorApplier.Apply(playerObject, appearance.Color, appearance.TextureSaturationMultiplier);
+            CloakColorApplier.ApplyRemote(playerObject, appearance);
             if (scheduleReapply)
                 MpRemoteCloakReapply.Schedule(playerObject, appearance);
         }
+
+        public void CancelAllRemoteCloakReapplies() => MpRemoteCloakReapply.CancelAll();
 
         public void CancelRemoteCloakReapply(GameObject playerObject) =>
             MpRemoteCloakReapply.Cancel(playerObject);
@@ -155,7 +153,7 @@ namespace HornetCloakColor
             PlayerMapMaskTintRegistry.SetColor(playerId, color);
 
         public void RemoveRemoteMapColor(ushort playerId) =>
-            PlayerMapMaskTintRegistry.Unregister(playerId);
+            PlayerMapMaskTintRegistry.RemovePlayer(playerId);
 
         public void ClearRemoteMapColors() =>
             PlayerMapMaskTintRegistry.Clear();

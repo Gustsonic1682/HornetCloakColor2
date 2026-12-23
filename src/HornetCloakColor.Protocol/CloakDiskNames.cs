@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Text;
 
 namespace HornetCloakColor.Protocol
 {
@@ -9,6 +8,19 @@ namespace HornetCloakColor.Protocol
     /// </summary>
     public static class CloakDiskNames
     {
+        private static readonly bool[] InvalidChars = BuildInvalidChars();
+
+        private static bool[] BuildInvalidChars()
+        {
+            var table = new bool[128];
+            foreach (var ch in Path.GetInvalidFileNameChars())
+            {
+                if (ch >= table.Length) Array.Resize(ref table, ch + 1);
+                table[ch] = true;
+            }
+            return table;
+        }
+
         public const string NoCollectionFolder = "_NoCollection";
 
         public static string CollectionFolder(string? tk2dCollectionName) =>
@@ -49,21 +61,16 @@ namespace HornetCloakColor.Protocol
 
         public static string SanitizeFileStem(string? name)
         {
-            if (string.IsNullOrEmpty(name)) return "tex";
-            var invalid = Path.GetInvalidFileNameChars();
-            var sb = new StringBuilder(Math.Max(name.Length, 4));
-            foreach (var ch in name)
+            if (string.IsNullOrEmpty(name) || name == "." || name == "..") return "tex";
+            // Unity names normally need no changes. Allocate only on the first replacement.
+            char[]? sanitized = null;
+            for (int i = 0; i < name.Length; i++)
             {
-                if (Array.IndexOf(invalid, ch) >= 0 || ch < 32)
-                    sb.Append('_');
-                else
-                    sb.Append(ch);
+                if (name[i] >= 32 && (name[i] >= InvalidChars.Length || !InvalidChars[name[i]])) continue;
+                sanitized ??= name.ToCharArray();
+                sanitized[i] = '_';
             }
-
-            var s = sb.ToString();
-            if (s.Length == 0 || s == "." || s == "..")
-                return "tex";
-            return s;
+            return sanitized == null ? name : new string(sanitized);
         }
     }
 }

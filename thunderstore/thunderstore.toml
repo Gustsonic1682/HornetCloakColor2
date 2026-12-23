@@ -29,6 +29,10 @@ source = "./temp"
 target = "/plugins"
 
 
+[[build.copy]]
+source = "../LICENSE.txt"
+target = "/LICENSE.txt"
+
 [publish]
 repository = "https://thunderstore.io"
 communities = [ "hollow-knight-silksong" ]

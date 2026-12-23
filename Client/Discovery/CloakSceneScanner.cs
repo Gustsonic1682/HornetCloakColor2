@@ -3,7 +3,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
-using HornetCloakColor.Protocol;
 using HornetCloakColor.Shared;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -12,7 +11,7 @@ namespace HornetCloakColor.Client
 {
     /// <summary>
     /// Event-driven scene coordinator for orphan Hornet sprites (steam-vent recoil, item-get pose,
-    /// <c>Knight Spike Death(Clone)</c>, diving-bell <see cref="SpriteRenderer"/>s) and scene-unload
+    /// <c>Knight Spike Death(Clone)</c>, diving-bell <see cref="SpriteRenderer"/>s) and post-scan
     /// eviction of transient masks.
     ///
     /// <para>
@@ -29,16 +28,14 @@ namespace HornetCloakColor.Client
 
         private const double SceneScanBudgetMs = 1.5;
 
-        private CloakColor _color = CloakColor.Default;
-        private readonly CloakMaterialPool<Material> _materialPool = new();
+        private readonly CloakRendererRegistry _renderers = new();
 
+        private readonly Dictionary<int, bool> _spriteCandidates = new();
         private readonly HashSet<int> _loggedTextureIds = new();
         private readonly HashSet<int> _loggedRendererIds = new();
 
-        private readonly List<MeshRenderer> _eligibleCache = new();
-        private readonly Dictionary<MeshRenderer, tk2dBaseSprite> _eligibleSprite = new();
-        private readonly HashSet<MeshRenderer> _eligibleSet = new();
-
+        private bool _useMasks;
+        private Coroutine? _preparation;
         private bool _pendingSceneScan = true;
         private Coroutine? _scanCo;
 
@@ -50,44 +47,59 @@ namespace HornetCloakColor.Client
             Instance = go.AddComponent<CloakSceneScanner>();
         }
 
-        internal static void ReleaseEligibleUnderTransform(Transform? heroRoot)
-        {
-            if (Instance == null || heroRoot == null) return;
-            Instance.RemoveEligibleUnderRoot(heroRoot);
-        }
-
-        public static void SetColor(CloakColor color)
+        public static void SetAppearance(CloakAppearance appearance)
         {
             EnsureCreated();
-            Instance!._color = color;
-            CloakMaterialApplier.InvalidateAll();
+            Instance!._useMasks = !appearance.IsVanilla;
+            Instance._renderers.Configure(appearance);
         }
 
         private void OnEnable()
         {
+            GameManager.SceneTransitionBegan += OnTransition;
             SceneManager.activeSceneChanged += OnActiveSceneChanged;
-            SceneManager.sceneUnloaded += OnSceneUnloaded;
         }
 
         private void OnDisable()
         {
+            GameManager.SceneTransitionBegan -= OnTransition;
+            CancelPreparation();
             SceneManager.activeSceneChanged -= OnActiveSceneChanged;
-            SceneManager.sceneUnloaded -= OnSceneUnloaded;
         }
 
         private void OnDestroy()
         {
-            _materialPool.DestroyAll(CloakMaterialApplier.DestroyMaterial, CloakMaterialApplier.IsMaterialAlive);
+            _renderers.Dispose();
         }
 
-        private void OnSceneUnloaded(Scene _)
+        private void CancelPreparation()
         {
-            CloakMaskManager.EvictTransientMasks();
+            if (_preparation != null) StopCoroutine(_preparation);
+            _preparation = null;
+        }
+
+        private void OnTransition(SceneLoad load)
+        {
+            CancelPreparation();
+            if (_useMasks && load.TargetSceneName == "Cradle_03")
+                _preparation = StartCoroutine(PrepareBossAtlases());
+        }
+
+        // These two masks are used immediately by the Cradle's incoming sprites.
+        // A direct room load or an early activation still falls back to normal demand loading.
+        private IEnumerator PrepareBossAtlases()
+        {
+            yield return null;
+            if (_useMasks) MaskCache.PrepareAtlas("Silk Boss Cln", "atlas1");
+            yield return null;
+            if (_useMasks) MaskCache.PrepareAtlas("Silk Boss Cln", "atlas0");
+            _preparation = null;
         }
 
         private void OnActiveSceneChanged(Scene from, Scene to)
         {
-            CloakMaskManager.OnActiveSceneChanged();
+            CancelPreparation();
+            MaskCache.OnActiveSceneChanged();
             _pendingSceneScan = true;
 
             if (_scanCo != null)
@@ -96,27 +108,14 @@ namespace HornetCloakColor.Client
                 _scanCo = null;
             }
 
-            // Preserve surviving renderers already enrolled during additive scene load (e.g. new room Awake)
-            // instead of destroying their pooled clones; prune only dead renderers and dead source materials.
-            for (var i = _eligibleCache.Count - 1; i >= 0; i--)
-            {
-                var renderer = _eligibleCache[i];
-                if (renderer == null)
-                {
-                    _eligibleCache.RemoveAt(i);
-                    _eligibleSet.Remove(renderer!);
-                    _eligibleSprite.Remove(renderer!);
-                }
-            }
-
-            _materialPool.PruneDead(CloakMaterialApplier.IsMaterialAlive, CloakMaterialApplier.DestroyMaterial);
-            CloakMaterialApplier.InvalidateAll();
+            CloakRendererRegistry.InvalidateAll();
+            _loggedTextureIds.Clear();
             _loggedRendererIds.Clear();
         }
 
         private void LateUpdate()
         {
-            _materialPool.PruneDead(CloakMaterialApplier.IsMaterialAlive, CloakMaterialApplier.DestroyMaterial);
+            _renderers.Prune();
 
             if (_pendingSceneScan && _scanCo == null)
             {
@@ -124,28 +123,15 @@ namespace HornetCloakColor.Client
                 _scanCo = StartCoroutine(OneShotSceneScanCo());
             }
 
-            ApplyEligibleCache();
+            _renderers.ApplyAll();
         }
 
-        private void RemoveEligibleUnderRoot(Transform root)
+        internal static void EnrollDetached(MeshRenderer renderer)
         {
-            for (var i = _eligibleCache.Count - 1; i >= 0; i--)
-            {
-                var renderer = _eligibleCache[i];
-                if (renderer == null)
-                {
-                    _eligibleCache.RemoveAt(i);
-                    continue;
-                }
-
-                if (!IsTransformUnderAncestor(renderer.transform, root))
-                    continue;
-
-                _eligibleCache.RemoveAt(i);
-                _eligibleSet.Remove(renderer);
-                _eligibleSprite.Remove(renderer);
-                CloakMaterialApplier.InvalidateRenderer(renderer);
-            }
+            if (Instance == null || Instance._renderers.Owns(renderer)) return;
+            var sprite = CloakMaterialApplier.ResolveTk2dSprite(renderer);
+            if (sprite != null && Instance.TryEvaluateScannerEligibility(renderer, sprite, out _))
+                Instance._renderers.Register(renderer, sprite);
         }
 
         /// <summary>
@@ -157,45 +143,10 @@ namespace HornetCloakColor.Client
             if (Instance == null || sprite == null)
                 return;
 
-            var tr = sprite.transform;
-            if (CloakRecolor.TryFindEnclosing(tr) != null
-                || IsUnderLocalHero(tr)
-                || IsUnderSsmpPlayerContainer(tr))
-                return;
-
-            var renderer = sprite.GetComponent<MeshRenderer>();
-            if (renderer == null)
-                return;
-
-            if (Instance._eligibleSet.Contains(renderer))
-            {
-                CloakMaterialApplier.InvalidateRenderer(renderer);
-                Instance._eligibleSprite[renderer] = sprite;
-                CloakMaterialApplier.Apply(
-                    renderer,
-                    sprite,
-                    Instance._color,
-                    useCloakShader: true,
-                    Instance._materialPool);
-                return;
-            }
-
-            var shared = renderer.sharedMaterial;
-            if (shared != null && shared.HasProperty(CloakShaderManager.MainTexId))
-            {
-                var tex = shared.mainTexture;
-                if (tex != null)
-                {
-                    var collName = sprite.Collection != null ? sprite.Collection.name : null;
-                    if (CloakMaskManager.IsMaskConfirmedAbsentForBinding(tex, collName, shared.name))
-                        return;
-                }
-            }
-
             Instance.TryEnrollEligible(sprite, source: "Tk2dHook");
         }
 
-        private static bool TryEvaluateScannerEligibility(
+        private bool TryEvaluateScannerEligibility(
             MeshRenderer renderer,
             tk2dBaseSprite sprite,
             out bool wouldLogMissingMask)
@@ -204,19 +155,35 @@ namespace HornetCloakColor.Client
 
             if (renderer == null || sprite == null) return false;
 
+            var collection = sprite.Collection;
+            var collectionName = collection != null ? collection.name : null;
+            if (!CloakDebugConfig.DumpDiscoveredTextures && !CloakDebugConfig.DebugLogging
+                && !MaskResolver.Index.HasCollection(collectionName)) return false;
+
             var shared = renderer.sharedMaterial;
             if (shared == null || !shared.HasProperty(CloakShaderManager.MainTexId)) return false;
 
             var tex = shared.mainTexture;
             if (tex == null) return false;
 
+            var materialName = shared.name;
+            if (MaskCache.IsMaskConfirmedAbsentForBinding(tex, collectionName, materialName)) return false;
             if (IsUnderSsmpPlayerContainer(renderer.transform)) return false;
-            if (IsUnderLocalHero(renderer.transform)) return false;
+            // SilentInstance can discover a partially initialized hero and synchronously
+            // raise OnHeroInstanceSet from tk2d.Awake, before SSMP can read the hero FSMs.
+            if (renderer.GetComponentInParent<HeroController>(includeInactive: true) != null) return false;
             if (renderer.GetComponentInParent<CloakRecolor>() != null) return false;
             if (IsCompassIcon(renderer.transform)) return false;
 
-            var collectionName = sprite.Collection != null ? (sprite.Collection.name ?? string.Empty) : string.Empty;
-            if (CloakMaskManager.TryGetMaskForMainTexture(tex, collectionName, out _, shared.name))
+            // Enroll inactive candidates for later preset changes without uploading their masks.
+            if (!_useMasks && !CloakDebugConfig.DumpDiscoveredTextures)
+            {
+                wouldLogMissingMask = !MaskResolver.Index.TryResolveTk2dMaskPath(
+                    collectionName, tex.name, materialName, out _);
+                return !wouldLogMissingMask;
+            }
+
+            if (MaskCache.TryGetMaskForMainTexture(tex, collectionName, out _, materialName))
                 return true;
 
             wouldLogMissingMask = true;
@@ -226,7 +193,12 @@ namespace HornetCloakColor.Client
         private void TryEnrollEligible(tk2dBaseSprite sprite, string source)
         {
             var renderer = sprite.GetComponent<MeshRenderer>();
-            if (renderer == null || _eligibleSet.Contains(renderer)) return;
+            if (renderer == null) return;
+            if (_renderers.Owns(renderer))
+            {
+                _renderers.Register(renderer, sprite);
+                return;
+            }
 
             if (!TryEvaluateScannerEligibility(renderer, sprite, out var wouldLogMissingMask))
             {
@@ -235,9 +207,7 @@ namespace HornetCloakColor.Client
                 return;
             }
 
-            _eligibleSet.Add(renderer);
-            _eligibleCache.Add(renderer);
-            _eligibleSprite[renderer] = sprite;
+            _renderers.Register(renderer, sprite);
 
             if (CloakDebugConfig.DebugLogging && _loggedRendererIds.Add(renderer.GetInstanceID()))
             {
@@ -248,13 +218,6 @@ namespace HornetCloakColor.Client
                 Log.Info($"[Scanner/{source}] Tinting masked orphan renderer '{FormatTransformPath(renderer.transform)}' " +
                          $"(tex={texName}, collection='{collectionName}', id={texId})");
             }
-
-            CloakMaterialApplier.Apply(
-                renderer,
-                sprite,
-                _color,
-                useCloakShader: true,
-                _materialPool);
         }
 
         private void MaybeLogIgnoredTexture(MeshRenderer renderer, tk2dBaseSprite sprite)
@@ -280,18 +243,25 @@ namespace HornetCloakColor.Client
         {
             var sw = Stopwatch.StartNew();
 
+            ScannerProfile.Begin(ScannerProfile.Phase.FindUnity);
             var spriteRenderers = FindObjectsByType<SpriteRenderer>(
                 FindObjectsInactive.Include,
                 FindObjectsSortMode.None);
+            ScannerProfile.End(ScannerProfile.Phase.FindUnity);
             if (spriteRenderers != null)
             {
+                var slice = CloakDebugConfig.DumpDiscoveredTextures ? null : _spriteCandidates;
+                slice?.Clear();
                 foreach (var sr in spriteRenderers)
                 {
+                    ScannerProfile.Begin(ScannerProfile.Phase.WatchUnity);
                     if (sr != null)
-                        CloakSpriteRendererTint.Watch(sr);
+                        CloakSpriteRendererTint.Watch(sr, slice);
+                    ScannerProfile.End(ScannerProfile.Phase.WatchUnity);
 
                     if (sw.Elapsed.TotalMilliseconds > SceneScanBudgetMs)
                     {
+                        slice?.Clear();
                         yield return null;
                         sw.Restart();
                     }
@@ -300,13 +270,17 @@ namespace HornetCloakColor.Client
 
             yield return null;
 
+            ScannerProfile.Begin(ScannerProfile.Phase.FindTk2d);
             var sprites = FindObjectsByType<tk2dSprite>(FindObjectsSortMode.None);
+            ScannerProfile.End(ScannerProfile.Phase.FindTk2d);
             if (sprites != null)
             {
                 foreach (var sprite in sprites)
                 {
+                    ScannerProfile.Begin(ScannerProfile.Phase.EnrollTk2d);
                     if (sprite != null)
                         TryEnrollEligible(sprite, source: "SceneLoad");
+                    ScannerProfile.End(ScannerProfile.Phase.EnrollTk2d);
 
                     if (sw.Elapsed.TotalMilliseconds > SceneScanBudgetMs)
                     {
@@ -316,51 +290,18 @@ namespace HornetCloakColor.Client
                 }
             }
 
+            // Additive transitions can Awake incoming sprites before activeSceneChanged
+            // and unload the old room before LateUpdate. Allow live bindings to refresh
+            // their generation before retiring the old room's masks.
             _scanCo = null;
-        }
-
-        private void ApplyEligibleCache()
-        {
-            for (var i = _eligibleCache.Count - 1; i >= 0; i--)
-            {
-                var renderer = _eligibleCache[i];
-                if (renderer == null)
-                {
-                    _eligibleCache.RemoveAt(i);
-                    _eligibleSet.Remove(renderer!);
-                    _eligibleSprite.Remove(renderer!);
-                    continue;
-                }
-
-                _eligibleSprite.TryGetValue(renderer, out var sprite);
-                CloakMaterialApplier.Apply(
-                    renderer,
-                    sprite,
-                    _color,
-                    useCloakShader: true,
-                    _materialPool);
-            }
+            ScannerProfile.Begin(ScannerProfile.Phase.Evict);
+            MaskCache.EvictTransientMasks();
+            ScannerProfile.End(ScannerProfile.Phase.Evict);
+            ScannerProfile.Report();
         }
 
         private static bool IsCompassIcon(Transform t) =>
             t != null && t.name.StartsWith("Compass Icon", StringComparison.Ordinal);
-
-        private static bool IsTransformUnderAncestor(Transform t, Transform ancestor)
-        {
-            for (var p = t; p != null; p = p.parent)
-            {
-                if (p == ancestor)
-                    return true;
-            }
-
-            return false;
-        }
-
-        private static bool IsUnderLocalHero(Transform t)
-        {
-            var hero = HeroController.SilentInstance;
-            return hero != null && IsTransformUnderAncestor(t, hero.transform);
-        }
 
         private static bool IsUnderSsmpPlayerContainer(Transform t)
         {

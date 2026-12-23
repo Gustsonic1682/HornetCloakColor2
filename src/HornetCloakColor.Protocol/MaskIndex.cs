@@ -34,11 +34,13 @@ namespace HornetCloakColor.Protocol
                           ^ StringComparer.OrdinalIgnoreCase.GetHashCode(Stem));
         }
 
+        private readonly HashSet<string> _collections = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<AtlasKey, string> _tk2dPaths = new();
         private readonly Dictionary<string, string> _texture2DPaths = new(StringComparer.OrdinalIgnoreCase);
         private readonly string[] _texture2DFamilyPrefixes;
 
         public int Tk2dMaskCount => _tk2dPaths.Count;
+        public IEnumerable<string> Texture2DPaths => _texture2DPaths.Values;
         public int Texture2DMaskCount => _texture2DPaths.Count;
         public IReadOnlyList<string> Texture2DFamilyPrefixes => _texture2DFamilyPrefixes;
 
@@ -51,7 +53,10 @@ namespace HornetCloakColor.Protocol
             foreach (var (col, stem, path) in tk2dEntries)
             {
                 if (!string.IsNullOrWhiteSpace(col) && !string.IsNullOrWhiteSpace(stem))
+                {
+                    _collections.Add(col);
                     _tk2dPaths[new AtlasKey(col, stem)] = path;
+                }
             }
 
             var prefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -103,6 +108,14 @@ namespace HornetCloakColor.Protocol
             }
 
             return new MaskIndex(tk2d, t2d);
+        }
+
+        public bool HasCollection(string? collection)
+        {
+            var folder = CloakDiskNames.CollectionFolder(collection);
+            if (_collections.Contains(folder)) return true;
+            var alias = CloakDiskNames.MaskCollectionNameForLookup(collection);
+            return alias != collection && _collections.Contains(CloakDiskNames.CollectionFolder(alias));
         }
 
         /// <summary>

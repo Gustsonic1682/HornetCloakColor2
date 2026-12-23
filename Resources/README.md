@@ -1,17 +1,9 @@
-# Resources
+# Generated shader bundles
 
-The mod embeds **per-OS** shader bundles built from `Shaders/CloakHueShift.shader`:
+Follow the [Unity CLI shader build guide](../Shaders/README.md) from the repo root. It generates these Git-ignored files from [CloakHueShift.shader](../Shaders/CloakHueShift.shader).
 
-- `windows/cloakshader.bundle`
-- `linux/cloakshader.bundle`
-- `mac/cloakshader.bundle`
+- `Resources/windows/cloakshader.bundle`
+- `Resources/linux/cloakshader.bundle`
+- `Resources/mac/cloakshader.bundle`
 
-They are **gitignored** (binary assets rebuilt from source). See `../Shaders/README.md`
-for Unity bake steps. At runtime the mod picks the bundle for the current OS.
-
-If none of those files are present, the mod still builds and runs — it falls back to
-whole-character vertex tint.
-
-Quick path: Unity 6000.0.50 project with the shader + editor script → menu
-**HornetCloakColor → Build Shader Bundle** for each platform → copy each `Build/cloakshader.bundle`
-to `Resources/windows/`, `Resources/linux/`, or `Resources/mac/` respectively → `dotnet build -c Release`.
+Rebuild the mod after replacing the bundles. MSBuild embeds them in `HornetCloakColor.dll`. Thunderstore packaging requires all three. A development build with `-p:SkipThunderstorePack=true` can omit bundles, and keeps the original materials if the runtime shader is missing or unsupported.

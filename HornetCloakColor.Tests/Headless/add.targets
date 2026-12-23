@@ -1,0 +1,1 @@
+<Project><ItemGroup Condition="'$(MSBuildProjectName)'=='HornetCloakColor.Tests'"><Compile Include="$(MSBuildThisFileDirectory)Bench.cs" /></ItemGroup></Project>

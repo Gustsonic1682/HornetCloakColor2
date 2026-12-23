@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Managed>$(SilksongFolder)/Hollow Knight Silksong_Data/Managed</Managed>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(Managed)/UnityEngine*.dll;$(Managed)/Assembly-CSharp.dll;$(Managed)/TeamCherry.TK2D.dll;$(SilksongFolder)/BepInEx/core/BepInEx.dll;$(SilksongFolder)/BepInEx/core/0Harmony.dll" Private="false" />
+  </ItemGroup>
+</Project>

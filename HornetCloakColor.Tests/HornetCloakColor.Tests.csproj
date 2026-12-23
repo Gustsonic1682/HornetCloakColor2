@@ -7,11 +7,22 @@
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Headless/**;InGame/**</DefaultItemExcludes>
     <NoWarn>$(NoWarn);MSB3270</NoWarn>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <_TestGameFolder>$(SilksongFolder)</_TestGameFolder>
+    <_SteamGame>steamapps/common/Hollow Knight Silksong</_SteamGame>
+    <_LibraryRoot>$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'Games/SteamLibrary/$(_SteamGame)/Hollow Knight Silksong_Data/Managed/Assembly-CSharp.dll'))</_LibraryRoot>
+    <_TestGameFolder Condition="'$(_TestGameFolder)' == '' And '$(_LibraryRoot)' != ''">$(_LibraryRoot)/Games/SteamLibrary/$(_SteamGame)</_TestGameFolder>
+    <_TestGameFolder Condition="'$(_TestGameFolder)' == '' And Exists('$(HOME)/.local/share/Steam/$(_SteamGame)')">$(HOME)/.local/share/Steam/$(_SteamGame)</_TestGameFolder>
+    <_TestGameFolder Condition="'$(_TestGameFolder)' == '' And Exists('$(MSBuildProgramFiles32)/Steam/$(_SteamGame)')">$(MSBuildProgramFiles32)/Steam/$(_SteamGame)</_TestGameFolder>
+  </PropertyGroup>
   <ItemGroup>
+    <AssemblyMetadata Include="SilksongFolder" Value="$(_TestGameFolder)" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="StbImageSharp" Version="2.27.13" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4">
       <PrivateAssets>all</PrivateAssets>

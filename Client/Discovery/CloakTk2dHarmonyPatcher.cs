@@ -15,7 +15,7 @@ namespace HornetCloakColor.Client
     ///   <item>Concrete <c>UpdateMaterial()</c> on <c>tk2dSprite</c>, <c>tk2dClippedSprite</c>,
     ///         <c>tk2dSlicedSprite</c>, and <c>tk2dTiledSprite</c> — fires the exact moment tk2d swaps a material.</item>
     ///   <item><c>tk2dSprite.Awake</c> — same-frame tint for transient effects (e.g. spike death clones).</item>
-    ///   <item><c>UpdateColors</c> / <c>SetColors</c> on <c>tk2dBaseSprite</c> and concrete subclasses.</item>
+    ///   <item><c>UpdateColors</c> on concrete subclasses.</item>
     ///   <item><c>SpriteRenderer.sprite</c> setter via <see cref="CloakSpriteRendererTintPatcher"/>.</item>
     /// </list>
     /// Replaces v1's global <c>GameObject.SetActive</c>, <c>Renderer.enabled</c>, and 5 hero-damage hooks.
@@ -25,11 +25,12 @@ namespace HornetCloakColor.Client
         private const string HarmonyId = "hornet.cloak.color.tk2d";
         private static bool _applied;
 
+        // SetColors runs inside UpdateGeometry before the renderer switches atlases.
+        // UpdateMaterial observes the finished swap, including SSMP skin initialization.
         private static readonly string[] TargetMethods =
         {
             "UpdateMaterial",
             "UpdateColors",
-            "SetColors",
         };
 
         internal static void Apply()
@@ -169,24 +170,32 @@ namespace HornetCloakColor.Client
             // Inline try/catch avoids per-call closure allocation on hot UpdateMaterial/UpdateColors paths.
             try
             {
+                ScannerProfile.Begin(ScannerProfile.Phase.Hook);
                 RouteSprite(__instance);
             }
             catch (Exception ex)
             {
-                Log.Warn($"CloakTk2dHarmonyPatcher: postfix threw on '{__instance.name}': {ex.Message}");
+                Log.Warn($"CloakTk2dHarmonyPatcher: postfix threw on '{__instance.name}': {ex}");
             }
+            finally { ScannerProfile.End(ScannerProfile.Phase.Hook); }
         }
 
         private static void RouteSprite(tk2dBaseSprite sprite)
         {
+            ScannerProfile.Begin(ScannerProfile.Phase.FindOwner);
             var recolor = CloakRecolor.TryFindEnclosing(sprite.transform);
+            ScannerProfile.End(ScannerProfile.Phase.FindOwner);
             if (recolor != null)
             {
+                ScannerProfile.Begin(ScannerProfile.Phase.ApplyOwner);
                 recolor.ApplyFromTk2dPipeline(sprite);
+                ScannerProfile.End(ScannerProfile.Phase.ApplyOwner);
                 return;
             }
 
+            ScannerProfile.Begin(ScannerProfile.Phase.Orphan);
             CloakSceneScanner.OnTk2dSpriteUpdated(sprite);
+            ScannerProfile.End(ScannerProfile.Phase.Orphan);
         }
     }
 }

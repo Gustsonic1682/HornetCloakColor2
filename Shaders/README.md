@@ -4,10 +4,10 @@ This folder contains **CloakHueShift** — mask-weighted HSV cloak tint plus Sil
 `Sprites/Default-ColorFlash` hit-flash (`_FlashAmount` / `_FlashColor`).
 
 The shader runs in the built-in render pipeline, replaces flash-capable sprite materials
-when a cloak mask exists, and is shipped as an `AssetBundle` so the mod can ship as a single DLL.
+when a cloak mask exists, and is shipped as an `AssetBundle` embedded in `HornetCloakColor.dll`.
 
 Flash blend order was reconstructed from decompiled ColorFlash DXBC (see
-`ColorFlashFlashMath.reconstructed.md`): cloak recolor → vertex tint → lerp to flash color.
+`ColorFlashFlashMath.reconstructed.md`): cloak recolor → vertex and character tint → ambient lighting → desaturation → flash → premultiplied output.
 
 ## Files
 
@@ -15,57 +15,66 @@ Flash blend order was reconstructed from decompiled ColorFlash DXBC (see
 | ---- | ------- |
 | `CloakHueShift.shader` | Mask HSV cloak tint + `_FlashAmount`/`_FlashColor` hit flash (ColorFlash-compatible). |
 | `ColorFlashFlashMath.reconstructed.md` | Notes from decompiled `Sprites/Default-ColorFlash` GPU programs. |
-| `Editor/BuildCloakShaderBundle.cs` | Unity editor menu that builds the AssetBundle. |
+| `Editor/BuildCloakShaderBundle.cs` | Unity CLI entry point and Editor menu for building bundles. |
 
-## How to bake the AssetBundle
+## Build all three bundles with Unity CLI
 
-You only need to do this once (or whenever the shader changes).
+Run this on a fresh checkout or after changing the shader. Changes to C# code or mask PNGs alone do not require a shader rebuild. The generated bundles are ignored by Git.
 
-### Unity Hub: install build support for each platform
+### Prerequisites
 
-`Build Shader Bundle (Linux)` / `(macOS)` compiles shaders for that **player** target. Unity
-only allows that if the matching module is installed for your editor version.
+- The verified Linux setup uses **Unity CLI 1.0.1** and **Unity Editor 6000.0.50f1**. This is the bake project's Editor version. The game can use a different patch version.
+- Install standalone build support for Windows, Linux and macOS. In Unity Hub, use **Installs → Manage → Add modules** for any missing targets. Restart the Editor after adding modules.
+- Run `unity --version` and `unity editors path 6000.0.50f1`. If the Editor is already installed but missing from the list, register it with `unity editors add "/absolute/path/to/Editor/Unity"` on Linux.
 
-1. Open **Unity Hub** → **Installs**.
-2. Click the gear (⋮) on **Unity 6000.0.x** → **Add modules**.
-3. Enable **Linux Build Support** and/or **Mac Build Support** (and **Windows Build Support**
-   if you are on Mac/Linux and need a Windows bundle). Wait for download/install.
-4. **Restart the Unity Editor** after modules finish installing.
+### Bake and install
 
-If a module is missing, the editor console shows errors like *"Building an AssetBundle for
-target 'LinuxStandaloneSupport' is not allowed because the required module is not installed."*
-The HornetCloakColor menu script also shows a dialog with these same Hub steps when it detects
-the failure.
+Run the following block in Bash from the repository root. It creates a temporary Unity project, copies the current sources and builds all targets in one invocation. Set `TMPDIR` first if you want the project and logs on another disk.
 
-### Steps
+```bash
+(
+  set -euo pipefail
+  work=$(mktemp -d "${TMPDIR:-/tmp}/cloak-bake.XXXXXXXX")
+  project="$work/project"
+  out="$work/bundles"
+  echo "Build log and temporary files in $work"
+  mkdir -p "$project"/{Assets/Editor,Assets/Shaders,Packages,ProjectSettings}
+  cp Shaders/CloakHueShift.shader "$project/Assets/Shaders/"
+  cp Shaders/Editor/BuildCloakShaderBundle.cs "$project/Assets/Editor/"
+  echo 'm_EditorVersion: 6000.0.50f1' > "$project/ProjectSettings/ProjectVersion.txt"
+  echo '{"dependencies":{"com.unity.modules.assetbundle":"1.0.0"}}' > "$project/Packages/manifest.json"
 
-1. Install **Unity 6000.0.50** (the version Silksong ships with). Other 6000.x patches
-   should also work; major version mismatches will refuse to load at runtime.
-2. Create a new empty 3D project.
-3. Copy `CloakHueShift.shader` into the project at
-   `Assets/Shaders/CloakHueShift.shader`.
-4. Copy `Editor/BuildCloakShaderBundle.cs` into the project at
-   `Assets/Editor/BuildCloakShaderBundle.cs`.
-5. From the menu bar, choose **HornetCloakColor → Build Shader Bundle (Windows)**
-   (or macOS / Linux as appropriate).
-6. Find the produced bundle at `<project>/Build/cloakshader.bundle` and copy it to the
-   path that matches the **build target** (the mod embeds one bundle per OS):
+  unity run "$project" --non-interactive --timeout 600 --log-file "$work/build.log" --no-tail -- \
+    -nographics -executeMethod HornetCloakColor.EditorTools.BuildCloakShaderBundle.BuildAllFromCli \
+    -cloakOutDir "$out"
 
-   | Unity menu build | Copy to |
-   | ---------------- | ------- |
-   | Windows | `HornetCloakColor/Resources/windows/cloakshader.bundle` |
-   | Linux | `HornetCloakColor/Resources/linux/cloakshader.bundle` |
-   | macOS | `HornetCloakColor/Resources/mac/cloakshader.bundle` |
+  grep -F 'BuildAllFromCli succeeded for all targets' "$work/build.log"
+  for target in windows linux mac; do
+    test "$(head -c 7 "$out/$target/cloakshader.bundle")" = UnityFS
+  done
+  for target in windows linux mac; do
+    mkdir -p "Resources/$target"
+    cp "$out/$target/cloakshader.bundle" "Resources/$target/"
+  done
+)
+```
 
-   For a Thunderstore release, bake **all three** so every platform gets the correct shader
-   bytecode inside the same DLL.
+The CLI manages `-batchmode`, `-quit`, the project path and the log file. Pass only the remaining Editor arguments after `--`. If a build fails, inspect `build.log` in the printed directory. The block checks all three bundle headers before overwriting any repo copies. You can delete the temporary directory after verification.
 
-7. Rebuild the mod with `dotnet build -c Release`. The csproj embeds whichever of those
-   files exist.
+### Package the mod
 
-**Note:** `AssetBundle.LoadAsset` looks up assets by their **Unity asset name** (usually the
-shader file name without extension, e.g. `CloakHueShift`), not by the `Shader "Path/Name"`
-string inside the `.shader` file. The mod loader tries both plus a full scan so either works.
+With the .NET 10 SDK and a built SSMP assembly, run this from the repository root. Replace the example path if your SSMP checkout is elsewhere.
+
+```bash
+dotnet build HornetCloakColor.csproj -c Release -p:SilksongPluginsFolder= \
+  -p:SSMPDll="$PWD/../SSMP/bin/Release/netstandard2.1/SSMP.dll"
+```
+
+This embeds the bundles in the core DLL and creates the Thunderstore ZIP without installing it in the game. **Packaging clears `thunderstore/dist/` first.** Save any earlier archives you need elsewhere. For a development build without packaging, add `-p:SkipThunderstorePack=true`.
+
+### Editor menu alternative
+
+Use a separate Unity project with the same two source files under `Assets/Shaders/` and `Assets/Editor/`. Choose **HornetCloakColor → Build Shader Bundle** for each platform. Copy `Build/<target>/cloakshader.bundle` from the Unity project to `Resources/<target>/cloakshader.bundle` in this repo. The target directories are `windows`, `linux` and `mac`. Then run the packaging step above.
 
 ## Runtime behavior
 
@@ -80,7 +89,4 @@ string inside the `.shader` file. The mod loader tries both plus a full scan so 
 The mod loads mask PNGs from `CloakMasks/<tk2d collection>/<atlas>.png` next to the DLL
 (then a compatibility alias folder, e.g. `Knight` for `Player Prefab`). The R channel is the recolor weight.
 
-**CloakHueShift** fragment: mask R × `_Strength` → HSV recolor → vertex tint →
-`lerp(rgb, _FlashColor, _FlashAmount)` (game hit-flash contract).
-
-Re-bake the AssetBundle after **shader** changes. Mask PNG edits do not require Unity.
+**CloakHueShift** fragment: mask R × `_Strength` → HSV recolor → tint → scene lighting and desaturation → hit flash → premultiplied output. See the [lighting reconstruction and in-game check](ColorFlashFlashMath.reconstructed.md#hero-lighting-in-silksong-build-33404).
