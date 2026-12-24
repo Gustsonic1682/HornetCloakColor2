@@ -1,21 +1,48 @@
 # Hornet Cloak Color
 
-Recolor **Hornet’s cloak** in *Hollow Knight: Silksong* with presets or a custom hex/RGB color. Cosmetic only — does not touch gameplay.
+Choose a new color for Hornet’s cloak in *Hollow Knight: Silksong*. Pick a preset or enter a custom color, adjust the saturation, and see changes as you play. The mod is cosmetic and works in solo play without SSMP.
 
-## Solo & Multiplayer (SSMP)
+## Getting started
 
-- **Solo play:** Works out of the box without SSMP installed.
-- **Multiplayer ([SSMP](https://thunderstore.io/c/hollow-knight-silksong/p/SSMP/SSMP/)):** Optional. When SSMP is installed, cloak colors, saturation boost, map icon colors, and optional floating **username colors** synchronize across all players.
-  - Hornet Cloak Color tints existing markers. The game and compass mods control your own marker. SSMP controls when and where remote markers appear.
-  - Because SSMP requires exact networked addon `(name, version)` matching on join, **the server and all joining clients must run the exact same version of HornetCloakColor** (e.g. `2.1.0` with `2.1.0`) when using it in multiplayer.
+1. Install **Hornet Cloak Color** with your mod manager. Make sure **BepInEx** and **Silksong.ModMenu 1.0.0 or later** are enabled.
+2. Launch the game and open **Hornet Cloak Color** in Mod Menu.
+3. Under **Appearance**, change **Cloak Color Preset** from **Default** to a color such as **Azure** or **Emerald**.
 
-## Requirements & Installation
+Choose **Default** at any time to restore the original cloak.
 
-- **Game:** Hollow Knight: Silksong, BepInEx, and **Silksong.ModMenu (1.0.0+)**.
-- **Client plugin folder** (standard Thunderstore / r2modman layout): keep **`HornetCloakColor.dll`**, **`HornetCloakColor.Protocol.dll`**, **`HornetCloakColor.SSMP.Server.dll`**, **`HornetCloakColor.SSMP.Client.dll`**, and the **`CloakMasks/`** folder together.
-  - **Upgrading from v1.x:** Delete the old **`HornetCloakColor.SSMP.dll`** (and `cloak_palette.json`; debug/mask-authoring toggles now live in `BepInEx/config/hornet.cloak.color.debug.cfg` and must be transferred manually if customized).
-- **Dedicated `SSMPServer` hosts:** Copy **`HornetCloakColor.SSMP.Server.dll`** **and** **`HornetCloakColor.Protocol.dll`** into your `SSMPServer` folder (neither has any BepInEx or Unity dependency). If upgrading from v1.x, delete the old **`HornetCloakColor.SSMP.dll`** from `SSMPServer` so SSMP does not register duplicate addons.
-  - Optional server rule file: place **`HornetCloakColor.server.json`** beside `HornetCloakColor.SSMP.Server.dll` with `{"customUsernameColorsOverrideTeamColors": true}` to let custom username tints override SSMP team colors when teams are enabled (defaults to `false`).
+### Custom colors
+
+Enter a hex or RGB value in **Custom Cloak Color**. Editing the value automatically selects **Custom**. For example, `#4094E6`, `4094E6`, and `64,148,230` all give you the same blue.
+
+**Cloak Texture Saturation Boost** adjusts how vivid the cloak looks after recoloring. Start at `1` to preserve the texture’s saturation. Move toward `0` for muted colors or toward `2` for a stronger effect.
+
+## Multiplayer
+
+With [SSMP](https://thunderstore.io/c/hollow-knight-silksong/p/SSMP/SSMP/), players can see each other’s cloak colors and saturation changes. **The server and every player must use the same version of HornetCloakColor.**
+
+- **Usernames** — Under **Multiplayer Username**, leave tinting disabled, match your cloak, or choose a separate preset or custom color. Team colors take priority by default.
+- **Map markers** — The mod tints existing markers to match each player’s cloak. The game and compass mods control your own marker. SSMP controls when and where other players appear.
+
+## Manual installation and upgrades
+
+For a manual install, copy the contents of the release ZIP’s `plugins/` folder into a single folder under `BepInEx/plugins/`. Keep all four DLLs and the `CloakMasks/` folder together.
+
+**Upgrading from 1.x?** Remove the old `HornetCloakColor.SSMP.dll` from clients and dedicated servers. You can also remove `cloak_palette.json`. If you customized debug or mask-authoring settings, transfer them to `BepInEx/config/hornet.cloak.color.debug.cfg`.
+
+### Dedicated SSMP servers
+
+Copy these two files into your `SSMPServer/` folder.
+
+- `HornetCloakColor.SSMP.Server.dll`
+- `HornetCloakColor.Protocol.dll`
+
+To let custom username colors take priority over team colors, create `HornetCloakColor.server.json` beside the server DLL with the following contents.
+
+```json
+{
+  "customUsernameColorsOverrideTeamColors": true
+}
+```
 
 ## Building from source
 
