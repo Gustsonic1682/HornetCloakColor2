@@ -1,4 +1,4 @@
-name: Build ZIP
+name: Thunderstore release
 
 on:
   release:
@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   package:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -28,16 +29,12 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: bash .github/package.sh
-      
-      # Este passo salva o ZIP para você baixar direto na aba Actions
       - name: Upload ZIP to download
         uses: actions/upload-artifact@v4
         with:
           name: mod-compilado
           path: thunderstore/dist/${{ steps.package.outputs.file }}
           if-no-files-found: error
-
-      # Só anexa na release se você realmente tiver criado uma release
       - name: Attach tested ZIP to GitHub release
         if: github.event_name == 'release'
         env:
@@ -48,8 +45,32 @@ jobs:
 
   publish:
     needs: package
-    if: false # Mantém a publicação no Thunderstore desligada
+    if: false
     runs-on: ubuntu-latest
     steps:
-      - run: echo "Publicação desativada"
-EMP/$FILE"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Verify release asset and restore pinned Thunderstore CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          FILE: ${{ needs.package.outputs.file }}
+          DIGEST: ${{ needs.package.outputs.digest }}
+        run: |
+          gh release download "$RELEASE_TAG" --pattern "$FILE" --dir "$RUNNER_TEMP"
+          echo "$DIGEST  $RUNNER_TEMP/$FILE" | sha256sum --check
+          dotnet tool restore
+      - name: Publish to Thunderstore
+        env:
+          TCLI_AUTH_TOKEN: ${{ secrets.THUNDERSTORE_TOKEN }}
+          FILE: ${{ needs.package.outputs.file }}
+        run: |
+          if [[ -z "$TCLI_AUTH_TOKEN" ]]; then
+            echo "::error::Add THUNDERSTORE_TOKEN to Actions secrets, then re-run failed jobs."
+            exit 1
+          fi
+          dotnet tcli publish --config-path thunderstore/thunderstore.toml --file "$RUNNER_TEMP/$FILE"
