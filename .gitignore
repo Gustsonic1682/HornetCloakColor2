@@ -2,8 +2,7 @@ SilksongPath.props
 thunderstore/temp
 thunderstore/dist
 
-# Built shader bundles (rebuilt from Shaders/ source via Unity).
-Resources/**/*.bundle
+# Unity sidecar files. Release builds use the committed bundles.
 Resources/**/*.bundle.manifest
 
 ## dotnet / VS build artifacts

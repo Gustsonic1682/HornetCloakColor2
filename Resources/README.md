@@ -1,6 +1,6 @@
 # Generated shader bundles
 
-Follow the [Unity CLI shader build guide](../Shaders/README.md) from the repo root. It generates these Git-ignored files from [CloakHueShift.shader](../Shaders/CloakHueShift.shader).
+Follow the [Unity CLI shader build guide](../Shaders/README.md) from the repo root. It generates these tracked files from [CloakHueShift.shader](../Shaders/CloakHueShift.shader).
 
 - `Resources/windows/cloakshader.bundle`
 - `Resources/linux/cloakshader.bundle`

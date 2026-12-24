@@ -19,7 +19,7 @@ Flash blend order was reconstructed from decompiled ColorFlash DXBC (see
 
 ## Build all three bundles with Unity CLI
 
-Run this on a fresh checkout or after changing the shader. Changes to C# code or mask PNGs alone do not require a shader rebuild. The generated bundles are ignored by Git.
+Run this after changing the shader. Changes to C# code or mask PNGs alone do not require a shader rebuild. Commit all three generated bundles alongside shader changes so release builds use the new shader.
 
 ### Prerequisites
 

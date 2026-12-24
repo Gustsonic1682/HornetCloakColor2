@@ -25,7 +25,7 @@ With [SSMP](https://thunderstore.io/c/hollow-knight-silksong/p/SSMP/SSMP/), play
 
 ## Manual installation and upgrades
 
-For a manual install, copy the contents of the release ZIP’s `plugins/` folder into a single folder under `BepInEx/plugins/`. Keep all four DLLs and the `CloakMasks/` folder together.
+For a manual install, copy the contents of the release ZIP’s `plugins/` folder into a single folder under `BepInEx/plugins/`. Keep `HornetCloakColor.dll`, `HornetCloakColor.Protocol.dll`, `HornetCloakColor.SSMP.Client.dll`, `HornetCloakColor.SSMP.Server.dll` and the `CloakMasks/` folder together.
 
 **Upgrading from 1.x?** Remove the old `HornetCloakColor.SSMP.dll` from clients and dedicated servers. You can also remove `cloak_palette.json`. If you customized debug or mask-authoring settings, transfer them to `BepInEx/config/hornet.cloak.color.debug.cfg`.
 
@@ -46,6 +46,6 @@ To let custom username colors take priority over team colors, create `HornetCloa
 
 ## Building from source
 
-The release includes compiled shaders. For a fresh checkout, follow the [Unity CLI shader build guide](https://github.com/Michael4d45/HornetCloakColor/blob/main/Shaders/README.md) to generate the Windows, Linux, and macOS bundles before packaging. See [Running the tests](https://github.com/Michael4d45/HornetCloakColor/blob/main/HornetCloakColor.Tests/README.md) for game and SSMP verification.
+The release includes compiled shaders. After changing the shader, follow the [Unity CLI shader build guide](https://github.com/Michael4d45/HornetCloakColor/blob/main/Shaders/README.md) to generate the Windows, Linux, and macOS bundles before packaging. See [Running the tests](https://github.com/Michael4d45/HornetCloakColor/blob/main/HornetCloakColor.Tests/README.md) for game and SSMP verification.
 
 **Source:** [github.com/Michael4d45/HornetCloakColor](https://github.com/Michael4d45/HornetCloakColor) · **License:** [MIT](https://github.com/Michael4d45/HornetCloakColor/blob/main/LICENSE.txt)
